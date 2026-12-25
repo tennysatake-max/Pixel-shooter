@@ -8428,7 +8428,7 @@ if TOUCH:
                 _lifted.append(ev.finger_id)
             elif ev.type == pygame.KEYDOWN and ev.key == pygame.K_AC_BACK:
                 out.append(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE))
-            elif ev.type == pygame.APP_WILLENTERBACKGROUND:
+            elif ev.type == getattr(pygame, "APP_WILLENTERBACKGROUND", 259):  # pygame قدیمی اندروید این نام را ندارد
                 save()
             else:
                 out.append(ev)
@@ -8502,5 +8502,36 @@ S = load()
 migrate()
 if S["gun"] not in S["slots"]:
     S["slots"][0] = S["gun"]
+def show_crash():
+    """اگر بازی خطا داد، به‌جای بسته‌شدن متن خطا را روی صفحه نشان می‌دهد"""
+    import traceback
+    text = traceback.format_exc()
+    print(text)
+    try:
+        with open(os.path.join(_SAVE_DIR, "crash.txt"), "w") as f:
+            f.write(text)
+    except OSError:
+        pass
+    pygame.init()
+    screen = pygame.display.set_mode((960, 540), pygame.SCALED)
+    font = pygame.font.Font(None, 24)
+    lines = [line[i:i + 95] for line in text.split("\n") for i in range(0, max(1, len(line)), 95)][-22:]
+    start = pygame.time.get_ticks()
+    while True:
+        for ev in pygame.event.get():
+            late = pygame.time.get_ticks() - start > 3000
+            if ev.type == pygame.QUIT or (late and ev.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN)):
+                return
+        screen.fill((40, 10, 20))
+        screen.blit(font.render("GAME CRASHED - take a screenshot of this", True, (255, 220, 100)), (10, 8))
+        for i, line in enumerate(lines):
+            screen.blit(font.render(line, True, (255, 255, 255)), (10, 36 + i * 22))
+        pygame.display.flip()
+        pygame.time.wait(50)
+
+
 if __name__ == "__main__":
-    App().run()
+    try:
+        App().run()
+    except Exception:
+        show_crash()
