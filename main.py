@@ -1,11 +1,12 @@
 import json, math, os, random, sys
+from contextlib import contextmanager
 import pygame
 
 W, H, GROUND = 480, 270, 236
+W0 = 480  # عرض پایه؛ W در صحنه‌ی بازی با عرض گوشی بزرگ می‌شود
 SS = 2  # رزولوشن داخلی دو برابر است تا جزئیات دیده شوند (مختصات بازی همان 480x270 است)
-# سیو: کنار فایل exe، در حافظه‌ی اپ روی اندروید، و در حالت عادی کنار همین فایل
-_SAVE_DIR = (os.path.dirname(sys.executable) if getattr(sys, "frozen", False)
-             else os.environ.get("ANDROID_PRIVATE") or os.path.dirname(os.path.abspath(__file__)))
+# سیو در حافظه‌ی خود اپ
+_SAVE_DIR = os.environ.get("ANDROID_PRIVATE") or os.path.dirname(os.path.abspath(__file__))
 SAVE_FILE = os.path.join(_SAVE_DIR, "save.json")
 
 
@@ -1486,7 +1487,7 @@ _sky_cache = {}
 
 
 def sky(top, bottom):
-    key = (top, bottom)
+    key = (top, bottom, W, H)
     if key not in _sky_cache:
         s = pygame.Surface((W * SS, H * SS))
         for y in range(0, H * SS, 4):
@@ -3327,7 +3328,7 @@ RARITY_DARK = {1: (90, 90, 90), 2: (30, 120, 40), 3: (30, 80, 170), 4: (120, 40,
 class App:
     def __init__(self):
         pygame.init()
-        self.screen = pygame.display.set_mode((W * SS, H * SS), pygame.SCALED | pygame.RESIZABLE)
+        self.screen = open_display()
         pygame.display.set_caption("Pixel Shooter")
         self.fonts = {s: pygame.font.Font(None, s * SS) for s in (14, 16, 22, 40)}
         self.scene, self.game, self.click, self.msg = "menu", None, False, []
@@ -3826,7 +3827,7 @@ class App:
                     self.hero(x, y + 14, name, .75)
                 self.text(name, x, y + 22, 14, white)
                 self.text("*" * st, x, y + 33, 22, SCOL[st])
-            self.text("click to continue", 240, 255, 16, white)
+            self.text("tap to continue", 240, 255, 16, white)
         if self.click:
             self.click = False
             if t < charge:
@@ -3860,7 +3861,7 @@ class App:
         D.rect(self.screen, SCOL[5], (10, 200, 460, 62), 2, radius=6)
         self.text(g.foe_name if who else S["skin"], 240, 212, 22, SCOL[5])
         self.text(line, 240, 232, 22, white)
-        self.text("click to continue", 240, 252, 16, (170, 170, 190))
+        self.text("tap to continue", 240, 252, 16, (170, 170, 190))
         if self.click:
             self.click, self.buffer = False, 0
             g.line += 1
@@ -3923,7 +3924,9 @@ class App:
             if e.stun > 0:
                 for i in range(3):
                     D.circle(sc, (255, 240, 80), (x + e.w / 2 + math.cos(t / 5 + i * 2.1) * 8, y - 4 + math.sin(t / 5 + i * 2.1) * 3), 1.5)
-        p, mouse = g.p, mouse_pos()
+        p = g.p
+        tx, ty = aim_point(self)
+        mouse = (tx, ty)
         x, y = p.x - cam, p.y
         melee = GUNS[S["gun"]][7] == "melee"
         if g.inv <= 0 or g.inv % 8 < 4:
@@ -4018,36 +4021,14 @@ class App:
         D.rect(sc, (230, 50, 60), (8, 8, max(0, g.hp) * 100 / g.maxhp, 8), radius=2)
         D.rect(sc, (30, 30, 30), (8, 18, 100, 4))
         D.rect(sc, (255, 90, 60) if g.tired else (80, 220, 255), (8, 18, g.stam, 4))
-        for i, (nm, kind, elem) in enumerate(WEAPON_SKILLS[S["gun"]]):
-            bx, by, col = (306, 382, 458)[i], 250 - (i == 2) * 3, ELEMENTS[elem]
-            r = 12 + (i == 2) * 3
-            ready = not g.cool[i] and g.stam >= SKILL_COST[i]
-            D.circle(sc, (25, 22, 45), (bx, by), r)
-            D.circle(sc, col if ready else (90, 90, 90), (bx, by), r + (1 if ready and g.tick % 30 < 15 else 0), 2)
-            if i == 2:
-                D.circle(sc, SCOL[5], (bx, by), r + 3, 1)
-            if g.cool[i]:
-                left = g.cool[i] / skill_cooldown(S["gun"], i)
-                D.arc(sc, col, (bx - r + 2, by - r + 2, r * 2 - 4, r * 2 - 4), 1.57, 1.57 + 6.28 * max(.01, 1 - left), 2.5)
-                self.text(str(g.cool[i] // 60 + 1), bx, by, 16, white)
-            else:
-                self.text(str(i + 1), bx, by, 22, col)
-            half = self.fonts[14].size(nm)[0] / SS / 2
-            self.text(nm, min(bx, 477 - half), 222 if i == 2 else by - r - 6, 14, white, True)
         have, spare = g.ammo()
         label = "RELOADING..." if g.reloading else S["gun"] if melee else f"{S['gun']}  {have}/{spare}"
         self.icon(S["gun"], 22, 34, 30, 16)
         self.text(label, 74, 34, 16, white, True)
-        self.text(f"{g.n}. {g.theme[0]}   Enemies {len(g.enemies)}   Coins {S['coins']}", 278, 12, 16, white, True)
-        self.text(g.note or ("AUTO FIRE" if self.auto else ""), 240, 56, 16, white, True)
+        self.text(f"{g.n}. {g.theme[0]}   Enemies {len(g.enemies)}   Coins {S['coins']}", W // 2 + 38, 12, 16, white, True)
+        self.text(g.note or ("AUTO FIRE" if self.auto else ""), W // 2, 56, 16, white, True)
         if g.enemies and all(abs(e.x - p.x) > 260 for e in g.enemies):
             self.text(">>>" if g.enemies[0].x > p.x else "<<<", W // 2, 40, 22, white, True)
-        # دکمه‌ی توقف
-        D.rect(sc, (20, 18, 40), self.PAUSE_RECT, radius=4)
-        D.rect(sc, white, self.PAUSE_RECT, 1, radius=4)
-        D.rect(sc, white, (458, 9, 3.5, 11))
-        D.rect(sc, white, (465, 9, 3.5, 11))
-
     PAUSE_RECT = (452, 5, 22, 19)
 
     def over_pause_button(self, pos):
@@ -4075,10 +4056,6 @@ class App:
 
     def draw_pause(self):
         g, sc = self.game, self.screen
-        veil = pygame.Surface((W * SS, H * SS))
-        veil.fill((6, 4, 14))
-        veil.set_alpha(170)
-        sc.blit(veil, (0, 0))
         self.panel(130, 24, 220, 226, alpha=245)
         self.text("PAUSED", 240, 46, 40)
         self.text(f"Level {g.n} - {g.theme[0]}", 240, 68)
@@ -4094,7 +4071,6 @@ class App:
         if self.button("Main Menu", 240, 211, 150):
             save()
             self.go("menu")
-        self.text("P / ESC to resume", 240, 235, 14)
 
     def intro_frame(self):
         sc, t = self.screen, self.intro
@@ -4109,7 +4085,7 @@ class App:
         self.hero(x, 222, S["skin"], 1.5, t / 5)
         for i in range(3):
             D.circle(sc, (255, 200, 80), (x + 30 + (t * 9 + i * 60) % 200, 200), 3)
-        self.text("click to skip", 240, 255, 16, (255, 255, 255))
+        self.text("tap to skip", 240, 255, 16, (255, 255, 255))
         self.intro += 1
         if self.intro > 180 or self.click:
             self.intro, self.click = 999, False
@@ -4368,31 +4344,6 @@ class App:
             clock.tick(60)
         save()
         pygame.quit()
-
-    def key(self, key):
-        playing = self.scene == "play" and self.game.state == "play"
-        if key == pygame.K_F11:
-            pygame.display.toggle_fullscreen()
-        elif playing and key in (pygame.K_ESCAPE, pygame.K_p):
-            self.paused = not self.paused
-            self.buffer = 0
-        elif key == pygame.K_ESCAPE:
-            self.go("menu")
-        elif self.scene != "play":
-            if key in (pygame.K_LEFT, pygame.K_a):
-                self.turn_page(-1)
-            elif key in (pygame.K_RIGHT, pygame.K_d):
-                self.turn_page(1)
-        elif playing and not self.paused:
-            if key in (pygame.K_1, pygame.K_2, pygame.K_3):
-                m = mouse_pos()
-                self.game.skill((pygame.K_1, pygame.K_2, pygame.K_3).index(key), (m[0] + self.game.cam, m[1]))
-            elif key == pygame.K_r:
-                self.game.reload()
-            elif key == pygame.K_q:
-                self.game.switch()
-            elif key == pygame.K_f:
-                self.auto = not self.auto
 
 
 # ═════════════════════ آپدیت: سرها، دشمن‌ها، باس‌ها، کات‌سین و Dash ═════════════════════
@@ -5018,7 +4969,7 @@ def _talk(self):
     shown = line[:int(t * 1.2)]
     self.text(shown, 240, 233, 22, (255, 255, 255))
     if len(shown) == len(line) and t % 40 < 28:
-        self.text("click to continue  >>", 240, 251, 16, (170, 170, 190))
+        self.text("tap to continue  >>", 240, 251, 16, (170, 170, 190))
     if self.click:
         self.click, self.buffer = False, 0
         if len(shown) < len(line):
@@ -5082,7 +5033,7 @@ def _boss(self, e, x, y, theme, t):
     e.w, e.h = bw, bh
 
 
-_add, _update, _draw_game, _key = Game.add, Game.update, App.draw_game, App.key
+_add, _update, _draw_game = Game.add, Game.update, App.draw_game
 
 
 def _add2(self, kind, x):
@@ -5145,20 +5096,6 @@ def _draw2(self):
             y = g.p.y - 6 + i * 5
             sx = g.p.x - cam + 5 - g.face * (16 + i * 7 % 13)
             D.line(sc, (230, 250, 255), (sx, y), (sx - g.face * 26, y), 1)
-    bx, by, r = DASH_BTN
-    ready = getattr(g, "dash_cd", 0) == 0
-    D.circle(sc, (25, 22, 45), (bx, by), r)
-    D.circle(sc, (90, 230, 255) if ready else (90, 90, 90), (bx, by), r, 2)
-    for o in (-4, 3):
-        D.lines(sc, (230, 250, 255) if ready else (110, 110, 120), False, [(bx + o - 2, by - 5), (bx + o + 3, by), (bx + o - 2, by + 5)], 2)
-    self.text("DASH [E]", bx, by - 19, 14, (255, 255, 255), True)
-
-
-def _key2(self, key):
-    if key == pygame.K_e and self.scene == "play" and not self.paused:
-        self.game.start_dash()
-    else:
-        _key(self, key)
 
 
 def _over_dash(pos):
@@ -5179,7 +5116,7 @@ def _play2(self):
 
 
 Game.add, Game.update, Game.start_dash = _add2, _update2, _start_dash
-App.talk, App.enemy, App.boss, App.draw_game, App.key, App.play_frame = _talk, _enemy, _boss, _draw2, _key2, _play2
+App.talk, App.enemy, App.boss, App.draw_game, App.play_frame = _talk, _enemy, _boss, _draw2, _play2
 
 
 # ═════════════════ آپدیت ۳: Astralite، مهر آسمانی، Forge و Refine ═════════════════
@@ -5447,14 +5384,6 @@ def _draw3(self):
         x -= g.cam
         D.line(sc, SCOL[CORES[i][1]], (x, y - 6), (x, y - 20), 1)
         draw_core(sc, x, y, i, 4, g.tick)
-    lv = weapon_level(S["gun"])[0]
-    for k, req in enumerate(SKILL_REQ):
-        if lv < req:
-            bx, by, r = (306, 382, 458)[k], 250 - (k == 2) * 3, 12 + (k == 2) * 3
-            D.circle(sc, (34, 30, 46), (bx, by), r - 1)
-            D.arc(sc, (200, 200, 210), (bx - 4, by - 9, 8, 10), 0, 3.14, 1.5)
-            D.rect(sc, (200, 200, 210), (bx - 5, by - 4, 10, 7), radius=1)
-            self.text(f"Lv{req}", bx, by + 8, 14, (255, 220, 120), True)
 
 
 def _play3(self):
@@ -6922,14 +6851,7 @@ def draw_room(app, g):
             app.text(line, 300, 50 + i * 18, 22, (255, 230, 140), True)
     app.hero(r["x"], GROUND, S["skin"], .9)
     app.text("SECRET ROOM", 120, 20, 22, (255, 220, 140), True)
-    app.text("A / D  move      T or tap ACT: open chest / leave (left door)", 240, 252, 16, (230, 220, 240), True)
-    if app.button("ACT", 440, 200, 60, color=GOLD, h=26):
-        g.act()
-    for x, lab in ((380, "<"), (440, ">")):
-        app.button(lab, x, 170, 40, h=24)
-        mx, my = mouse_pos()
-        if pygame.mouse.get_pressed()[0] and abs(mx - x) < 20 and abs(my - 170) < 12:
-            r["x"] = max(40, min(420, r["x"] + (3 if lab == ">" else -3)))
+    app.text("Stick: move     Act: open chest / leave at the left door", 240, 252, 16, (230, 220, 240), True)
 
 
 def draw_final_boss(app, e, x, y, t):
@@ -7326,7 +7248,7 @@ def _btn_at(g, pos):
     return None
 
 
-_dg4, _pf4, _key4, _frame4, _go5, _turn4 = App.draw_game, App.play_frame, App.key, App.frame, App.go, App.turn_page
+_dg4, _pf4, _frame4, _go5, _turn4 = App.draw_game, App.play_frame, App.frame, App.go, App.turn_page
 
 
 def _draw_play(self):
@@ -7366,47 +7288,30 @@ def _draw_play(self):
                 D.line(sc, (255, 255, 255), ((i * 97 + g.cut * 31) % W, y), ((i * 97 + g.cut * 31) % W + 60, y), .5 + i % 3 * .5)
         if g.combo > 1:
             col = (255, 90, 90) if g.combo >= 30 else (255, 210, 70) if g.combo >= 10 else (255, 255, 255)
-            self.text(f"{g.combo} COMBO", 420, 56, 40 if g.combo % 10 < 2 else 22, col, True)
-            D.rect(sc, col, (390, 68, 60 * max(0, g.combo_t) / 160, 3))
+            self.text(f"{g.combo} COMBO", W - 60, 56, 40 if g.combo % 10 < 2 else 22, col, True)
+            D.rect(sc, col, (W - 90, 68, 60 * max(0, g.combo_t) / 160, 3))
             if g.combo >= 15:
-                self.text("C: SPECIAL READY", 420, 80, 14, (120, 220, 255), True)
-        for n in _visible(g):
-            x, y, key, col = BTNS[n]
-            ready = dict(heal=S["potions"] > 0, parry=g.parry_cd == 0, special=g.combo >= 15, act=True)[n]
-            c = col if ready else (100, 100, 110)
-            D.circle(sc, (25, 22, 45), (x, y), 13), D.circle(sc, c, (x, y), 13, 2)
-            if n == "heal":
-                D.rect(sc, c, (x - 4, y - 3, 8, 10), radius=3), D.rect(sc, c, (x - 2, y - 7, 4, 4))
-                self.text(f"{S['potions']}/5", x, y - 18, 14, (255, 255, 255), True)
-            elif n == "parry":
-                D.polygon(sc, c, [(x - 6, y - 6), (x + 6, y - 6), (x + 5, y + 2), (x, y + 8), (x - 5, y + 2)])
-            elif n == "special":
-                D.polygon(sc, c, [(x + 2, y - 9), (x - 5, y + 1), (x, y + 1), (x - 2, y + 9), (x + 6, y - 2), (x + 1, y - 2)])
-            else:
-                label = "FINISH!" if g.fin_target is not None else "ENTER"
-                self.text(label, x, y - 19, 16, col, True)
-                D.polygon(sc, c, [(x - 6, y + 6), (x + 7, y - 7), (x + 3, y + 3)])
-            self.text(key, x + 10, y + 9, 14, (255, 255, 255), True)
+                self.text("SPECIAL READY", W - 60, 80, 14, (120, 220, 255), True)
         if g.fin_target in g.enemies:
             e = g.fin_target
             x, y = e.x - cam + e.w / 2, e.y - 20 + math.sin(t / 5) * 2
             D.polygon(sc, (255, 50, 50), [(x, y + 8), (x - 6, y), (x, y - 6), (x + 6, y)])
     if g.finisher > 0:
         D.rect(sc, (0, 0, 0), (0, 0, W, 34)), D.rect(sc, (0, 0, 0), (0, H - 34, W, 34))
-        self.text("F I N I S H E R", 240, 17, 22, (255, 80, 80))
+        self.text("F I N I S H E R", W // 2, 17, 22, (255, 80, 80))
         if 4 < g.finisher < 20:
             D.line(sc, (255, 255, 255), (0, 40 + g.finisher * 9), (W, 230 - g.finisher * 9), 7)
             D.line(sc, (255, 60, 60), (0, 46 + g.finisher * 9), (W, 236 - g.finisher * 9), 3)
     if g.banner[1] > 0:
         D.rect(sc, (20, 6, 20), (0, 92, W, 30))
         D.line(sc, (255, 70, 90), (0, 92), (W, 92), 2), D.line(sc, (255, 70, 90), (0, 122), (W, 122), 2)
-        self.text(g.banner[0], 240 + random.randint(-1, 1), 107, 40, (255, 220, 120), True)
+        self.text(g.banner[0], W // 2 + random.randint(-1, 1), 107, 40, (255, 220, 120), True)
     if g.n == LEVELS:
         boss = next((e for e in g.enemies if e.kind == "boss"), None)
         if boss:
-            D.rect(sc, (20, 8, 30), (130, 34, 220, 11), radius=4)
-            D.rect(sc, (255, 70, 110), (132, 36, 216 * max(0, boss.hp) / boss.maxhp, 7), radius=3)
-            self.text(f"{FINAL_BOSS}  -  Form {boss.form}/3", 240, 53, 16, (255, 230, 150), True)
+            D.rect(sc, (20, 8, 30), (W // 2 - 110, 34, 220, 11), radius=4)
+            D.rect(sc, (255, 70, 110), (W // 2 - 108, 36, 216 * max(0, boss.hp) / boss.maxhp, 7), radius=3)
+            self.text(f"{FINAL_BOSS}  -  Form {boss.form}/3", W // 2, 53, 16, (255, 230, 150), True)
 
 
 def _play_frame(self):
@@ -7425,22 +7330,7 @@ def _play_frame(self):
     _pf4(self)
 
 
-def _key_p(self, key):
-    if self.scene == "town":
-        return town_key(self, key)
-    if self.scene == "tower":
-        return tower_key(self, key)
-    if self.scene == "play" and not self.paused and self.game.state == "play":
-        g = self.game
-        for k, name in ((pygame.K_h, "heal"), (pygame.K_v, "parry"), (pygame.K_c, "special"), (pygame.K_t, "act"), (pygame.K_g, "act")):
-            if key == k:
-                return _do(g, name)
-    if key == pygame.K_ESCAPE and self.scene != "play":
-        return self.go(self.back_to())
-    _key4(self, key)
-
-
-App.draw_game, App.play_frame, App.key = _draw_play, _play_frame, _key_p
+App.draw_game, App.play_frame = _draw_play, _play_frame
 
 # ───── منوی اصلی و جابه‌جایی بین صفحه‌ها ─────
 MENU = (("Weapons", "guns"), ("Skins", "skins"), ("Invoke", "gacha"), ("Forge", "forge"), ("Upgrade", "upgrade"), ("Inventory", "inv"),
@@ -7563,7 +7453,7 @@ def npc_image(look, frame, face=1, scale=.8):
 
 # نام، ظاهر، x، y، نقش، حرف
 NPCS = [
-    ("Mira the Guide", "Azure Maiden", 560, 450, "guide", "Welcome to Lumina! Click the ground or use WASD. Stand near someone and press T."),
+    ("Mira the Guide", "Azure Maiden", 560, 450, "guide", "Welcome to Lumina! Use the stick or tap the ground. Tap Talk near people."),
     ("Captain Rook", "Iron Fist", 420, 360, "quest", "The wilds are crawling. Lend me your blade."),
     ("Elder Wen", "Moss Ranger", 760, 300, "quest", "Old roads hide old treasures."),
     ("Pip", "Honey Baker", 330, 520, "quest", "I bake, you fight. Fair trade?"),
@@ -7709,9 +7599,7 @@ def town_frame(app):
         _ground_cache = _town_ground()
     sc, t = app.screen, app.t
     px, py = app.tpos
-    keys = pygame.key.get_pressed()
-    dx = (keys[pygame.K_d] or keys[pygame.K_RIGHT]) - (keys[pygame.K_a] or keys[pygame.K_LEFT])
-    dy = (keys[pygame.K_s] or keys[pygame.K_DOWN]) - (keys[pygame.K_w] or keys[pygame.K_UP])
+    dx, dy = PAD["joy"]
     if dx or dy:
         app.tgoal = None
     elif app.tgoal:
@@ -7723,7 +7611,7 @@ def town_frame(app):
             dx, dy = (gx - px) / d, (gy - py) / d
     moving = False
     if app.dlg is None and (dx or dy):
-        sp = 2.4 * (1 + bonus("spd")) / max(1, math.hypot(dx, dy))
+        sp = 2.4 * (1 + bonus("spd"))
         nx, ny = max(12, min(TW - 12, px + dx * sp)), max(60, min(TH - 8, py + dy * sp))
         if not _blocked(nx, py):
             px, moving = nx, True
@@ -7810,11 +7698,11 @@ def town_frame(app):
             img = npc_image(n[1], (t // 6) % 12 if wander else 12 + (t + i * 17) // 40 % 2, face)
             D.ellipse(sc, (70, 100, 70), (x - 11, y - 4, 22, 7))
             sc.blit(img, (int(x * SS - img.get_width() / 2), int(y * SS - 76 * .8)))
-            app.text(n[0], x, y - 34, 14, (255, 255, 255), True)
+            npc_dress(app, n, x, y, t, face)
             if n[4] == "quest":
                 q, st, goal, _ = quest_of(n[0])
                 mark = "!" if q["base"] is None else "?" if stat(st) - q["base"] >= goal else "..."
-                app.text(mark, x, y - 45 + math.sin(t / 10) * 2, 22, (255, 220, 60), True)
+                app.text(mark, x, y - 62 + math.sin(t / 10) * 2, 22, (255, 220, 60), True)
         elif kind == "me":
             x, y = px - cx, py - cy
             D.ellipse(sc, (70, 100, 70), (x - 11, y - 4, 22, 7))
@@ -7944,12 +7832,12 @@ def _town_ui(app, near, clicked, cx, cy):
     app.text("LUMINA CITY", 102, 12, 16, (255, 220, 120))
     app.text(f"Coins {S['coins']}  Astralite {S['astral']}", 102, 24, 14, (255, 255, 255))
     if app.dlg is None:
-        if app.button("World Map", 438, 14, 76, h=18):
+        if app.button("World Map", W - 42, 14, 76, h=18):
             return app.go("map")
-        if app.button("Menu", 368, 14, 52, h=18):
+        if app.button("Menu", W - 112, 14, 52, h=18):
             return app.go("menu")
         if near:
-            if app.button(f"Talk to {near[0]}  [T]", 240, 250, 170, color=GOLD, h=22):
+            if app.button(f"Talk to {near[0]}", W // 2, 250, 170, color=GOLD, h=22):
                 return _say(app, near)
         if app.click:
             app.click = False
@@ -7958,6 +7846,12 @@ def _town_ui(app, near, clicked, cx, cy):
                 return _say(app, clicked)
             app.tgoal = (m[0] + cx, m[1] + cy + 6)
         return
+    with centered(app):
+        _dialog(app)
+
+
+def _dialog(app):
+    sc = app.screen
     name, look, _, _, role, line = app.dlg
     opts = _options(app, app.dlg)
     D.rect(sc, (16, 11, 34), (8, 150, 464, 114), radius=10), D.rect(sc, GOLD, (8, 150, 464, 114), 1.5, radius=10)
@@ -7975,18 +7869,6 @@ def _town_ui(app, near, clicked, cx, cy):
     if app.button("Bye", 440, 250, 48, h=18):
         app.dlg = None
     app.click = False
-
-
-def town_key(app, key):
-    if key == pygame.K_ESCAPE:
-        if app.dlg:
-            app.dlg = None
-        else:
-            app.go("menu")
-    elif key == pygame.K_t and app.dlg is None:
-        for n in NPCS:
-            if math.hypot(n[2] - app.tpos[0], n[3] - app.tpos[1]) < 48:
-                return _say(app, n)
 
 
 # ───── نقشه‌ی جهان ─────
@@ -8074,7 +7956,7 @@ SLIMES = {"Green": (30, .7, 6, (100, 220, 110), 9), "Blue": (22, 1.4, 6, (90, 17
 class Tower:
     def __init__(self, app):
         self.floor = max(1, S["tower_best"] // 5 * 5 + 1)
-        self.x, self.y, self.z, self.vz = 240.0, 190.0, 0, 0
+        self.x, self.y, self.z, self.vz = VIEW["fw"] / 2, 190.0, 0, 0
         self.maxhp = self.hp = 100 + S["hp"] * 20
         self.cd = self.inv = self.dash = self.t = self.combo = self.combo_t = self.c1 = self.c2 = 0
         self.face, self.aim = 1, (1, 0)
@@ -8090,7 +7972,7 @@ class Tower:
     def spawn(self, kind, x=None, y=None):
         hp = SLIMES[kind][0] * (1 + .14 * self.floor + .004 * self.floor ** 2)
         if x is None:
-            x, y = random.choice((30, 450)), random.uniform(130, 240)
+            x, y = random.choice((30, VIEW["fw"] - 30)), random.uniform(130, 240)
         self.foes.append(dict(k=kind, x=x, y=y, hp=hp, max=hp, hop=random.random() * 6, flash=0, cd=random.randint(80, 200)))
 
     def power(self):
@@ -8162,13 +8044,12 @@ class Tower:
         self.combo_t -= 1
         if self.combo_t <= 0:
             self.combo = 0
-        dx = keys[pygame.K_d] - keys[pygame.K_a]
-        dy = keys[pygame.K_s] - keys[pygame.K_w]
+        dx, dy = PAD["joy"]
         sp = 2.2 * (1 + bonus("spd"))
         if self.dash > 0:
             self.dash -= 1
             sp *= 3.2
-        self.x = max(20, min(460, self.x + dx * sp))
+        self.x = max(20, min(W - 20, self.x + dx * sp))
         self.y = max(124, min(246, self.y + dy * sp * .75))
         if keys[pygame.K_SPACE] and self.z == 0:
             self.vz = 5.4
@@ -8257,8 +8138,8 @@ def tower_frame(app):
     if not hasattr(app, "tower"):
         app.tower = Tower(app)
     w, sc, t = app.tower, app.screen, app.t
-    keys = pygame.key.get_pressed()
-    w.update(keys, mouse_pos(), pygame.mouse.get_pressed()[0])
+    if w.state == "play":
+        w.update(Keys(), aim_point(app), "fire" in PAD["held"])
     for i in range(12):
         D.rect(sc, mix((18, 8, 40), (90, 50, 130), i / 11), (0, i * 10, W, 10))
     for i in range(50):
@@ -8269,17 +8150,17 @@ def tower_frame(app):
             D.circle(sc, ((140, 80, 255), (200, 150, 255), (255, 255, 255))[i], (x + 11 + math.sin(t / 5 + i + x) * 2, 66 - i * 3), 6 - i * 2)
     for row in range(10):
         y = 118 + row * 15
-        for col in range(-1, 13):
+        for col in range(-1, W // 42 + 2):
             D.rect(sc, shade((112, 96, 144), .72 + ((row + col) % 2) * .14 + row * .025), (col * 42 + row % 2 * 21, y, 41, 14))
-    D.ellipse(sc, (190, 150, 255), (150, 150, 180, 72), 1.5)
+    D.ellipse(sc, (190, 150, 255), (W // 2 - 90, 150, 180, 72), 1.5)
     for i in range(8):
         a = t / 120 + i * .785
-        D.circle(sc, (210, 180, 255), (240 + math.cos(a) * 90, 186 + math.sin(a) * 36), 2)
+        D.circle(sc, (210, 180, 255), (W // 2 + math.cos(a) * 90, 186 + math.sin(a) * 36), 2)
     order = [(f["y"], 0, f) for f in w.foes] + [(w.y, 1, None)]
     for _, me, f in sorted(order, key=lambda o: o[0]):
         if me:
             D.ellipse(sc, (50, 40, 80), (w.x - 11, w.y - 4, 22, 7))
-            moving = keys[pygame.K_a] or keys[pygame.K_d] or keys[pygame.K_w] or keys[pygame.K_s]
+            moving = PAD["joy"] != (0.0, 0.0)
             if w.inv % 8 < 5:
                 img = skin_image(S["skin"], 14 if w.z else (t // 4) % 12 if moving else 12 + (t // 40) % 2, w.face, .8)
                 sc.blit(img, (int(w.x * SS - img.get_width() / 2), int((w.y - w.z) * SS - 76 * .8)))
@@ -8334,168 +8215,766 @@ def tower_frame(app):
         app.text(n[2], n[0], n[1], 22 if n[4] else 16, (255, 215, 60) if n[4] else (255, 255, 255), True)
         if n[3] <= 0:
             w.nums.remove(n)
-    D.rect(sc, (20, 10, 30), (6, 6, 154, 11), radius=4), D.rect(sc, (240, 70, 90), (8, 8, 150 * max(0, w.hp) / w.maxhp, 7), radius=3)
-    app.text(f"FLOOR {w.floor}", 240, 12, 22, (255, 225, 130), True)
-    app.text(f"Slimes left {len(w.foes) + len(w.queue)}   Flasks {S['potions']}   Combo {w.combo}", 240, 28, 14, (255, 255, 255), True)
-    app.text("WASD move  SPACE jump  click shoot  E dash  H heal  1/2/3 skills", 240, 262, 14, (220, 210, 255), True)
-    if app.button("Leave", 448, 13, 48, h=18):
+    D.rect(sc, (20, 10, 30), (6, 6, 134, 11), radius=4), D.rect(sc, (240, 70, 90), (8, 8, 130 * max(0, w.hp) / w.maxhp, 7), radius=3)
+    app.text(f"FLOOR {w.floor}", W // 2, 12, 22, (255, 225, 130), True)
+    app.text(f"Slimes left {len(w.foes) + len(w.queue)}   Flasks {S['potions']}   Combo {w.combo}", W // 2, 28, 14, (255, 255, 255), True)
+    if app.button("Leave", W - 32, 13, 48, h=18):
         app.click = False
         return app.go(app.back_to())
     if w.state != "play":
-        app.panel(110, 70, 260, 130, alpha=240)
-        clear = w.state == "clear"
-        app.text(f"FLOOR {w.floor} CLEARED!" if clear else "YOU FELL", 240, 92, 40, GOLD if clear else (255, 90, 90))
-        app.text(reward_text(w.reward) if clear else f"Best floor: {S['tower_best']}", 240, 124, 16)
-        if app.button("Next floor" if clear else "Try again", 185, 170, 100, h=24):
-            if clear:
-                w.floor += 1
-                w.hp = min(w.maxhp, w.hp + w.maxhp * .25)
-                w.start()
-            else:
-                app.tower = Tower(app)
-        if app.button("Leave", 305, 170, 90, h=24):
-            app.go(app.back_to())
+        with centered(app):
+            app.panel(110, 70, 260, 130, alpha=240)
+            clear = w.state == "clear"
+            app.text(f"FLOOR {w.floor} CLEARED!" if clear else "YOU FELL", 240, 92, 40, GOLD if clear else (255, 90, 90))
+            app.text(reward_text(w.reward) if clear else f"Best floor: {S['tower_best']}", 240, 124, 16)
+            if app.button("Next floor" if clear else "Try again", 185, 170, 100, h=24):
+                if clear:
+                    w.floor += 1
+                    w.hp = min(w.maxhp, w.hp + w.maxhp * .25)
+                    w.start()
+                else:
+                    app.tower = Tower(app)
+            if app.button("Leave", 305, 170, 90, h=24):
+                app.go(app.back_to())
     app.click = False
 
 
-def tower_key(app, key):
-    w = app.tower
-    if key == pygame.K_ESCAPE:
-        app.go(app.back_to())
-    elif key in (pygame.K_1, pygame.K_2, pygame.K_3):
-        w.skill((pygame.K_1, pygame.K_2, pygame.K_3).index(key))
-    elif key in (pygame.K_e, pygame.K_LSHIFT):
-        w.dash, w.inv = 9, max(w.inv, 14)
-        bump("dashes")
-    elif key == pygame.K_h and S["potions"] > 0 and w.hp < w.maxhp and w.state == "play":
-        S["potions"] -= 1
-        w.hp = min(w.maxhp, w.hp + w.maxhp * .4)
-        bump("potions_used")
+# ═════════════════ نسخه‌ی اندروید: تمام‌صفحه، کنترل لمسی، لودینگ و NPCها ═════════════════
+os.environ["SDL_TOUCH_MOUSE_EVENTS"] = "0"
+os.environ["SDL_IOS_ORIENTATIONS"] = "LandscapeLeft LandscapeRight"  # روی اندروید هم خوانده می‌شود
 
-# ═════════════════ کنترل لمسی (اندروید) ═════════════════
-# برای آزمایش روی کامپیوتر: متغیر محیطی PIXEL_TOUCH=1
-TOUCH = "ANDROID_ARGUMENT" in os.environ or "PIXEL_TOUCH" in os.environ
-if TOUCH:
-    os.environ["SDL_TOUCH_MOUSE_EVENTS"] = "0"
-    _fingers, _lifted, _touch = {}, [], {"app": None, "tap": None, "last": (240, 135)}
-    _ev_get, _keys_get, _init6, _fx6 = pygame.event.get, pygame.key.get_pressed, App.__init__, App.effects
+VIEW = dict(real=None, canvas=None, size=None, k=1.0, fw=480, fh=270, ox=0, oy=0, dx=0, wide=False, filled=False)
+PAD = dict(app=None, fingers={}, joy=(0.0, 0.0), base=None, aim=None, held=set(), tap=(0, 0))
 
-    def _pads():
-        """دکمه‌ها: نام -> (x, y, شعاع, کلید, نگه‌داشتنی, برچسب)"""
-        app = _touch["app"]
-        move = {"fire": (384, 204, 24, "fire", True, "FIRE"), "jump": (438, 192, 22, pygame.K_SPACE, True, "JUMP")}
-        if app.scene == "play" and not app.paused and app.game.state == "play" and app.game.room is None and not app.anim:
-            move.update(left=(30, 198, 22, pygame.K_a, True, "<"), right=(84, 198, 22, pygame.K_d, True, ">"),
-                        run=(57, 158, 14, pygame.K_LSHIFT, True, "RUN"), reload=(462, 142, 13, pygame.K_r, False, "R"),
-                        swap=(462, 110, 13, pygame.K_q, False, "Q"))
-            for i, (x, y) in enumerate(((306, 250), (382, 250), (458, 247))):
-                move[f"s{i}"] = (x, y, 16, (pygame.K_1, pygame.K_2, pygame.K_3)[i], False, "")
-            return move
-        if app.scene == "tower" and hasattr(app, "tower") and app.tower.state == "play":
-            move.update(left=(24, 214, 17, pygame.K_a, True, "<"), right=(84, 214, 17, pygame.K_d, True, ">"),
-                        up=(54, 186, 17, pygame.K_w, True, "^"), down=(54, 242, 17, pygame.K_s, True, "v"),
-                        dash=(438, 142, 15, pygame.K_e, False, "DASH"), heal=(384, 152, 15, pygame.K_h, False, "HEAL"))
-            for i in range(3):
-                move[f"s{i}"] = (274 + i * 34, 240, 14, (pygame.K_1, pygame.K_2, pygame.K_3)[i], False, str(i + 1))
-            return move
+
+def immersive():
+    """قفل افقی، پنهان‌کردن نوار وضعیت و دکمه‌های سیستم و استفاده از ناحیه‌ی ناچ"""
+    if "ANDROID_ARGUMENT" not in os.environ:
+        return
+    try:
+        from jnius import autoclass
+        from android.runnable import run_on_ui_thread
+        activity = autoclass("org.kivy.android.PythonActivity").mActivity
+        sdk = autoclass("android.os.Build$VERSION").SDK_INT
+
+        @run_on_ui_thread
+        def apply():
+            activity.setRequestedOrientation(6)  # SENSOR_LANDSCAPE
+            win = activity.getWindow()
+            win.addFlags(1024 | 128)  # FULLSCREEN | KEEP_SCREEN_ON
+            if sdk >= 28:
+                attrs = win.getAttributes()
+                attrs.layoutInDisplayCutoutMode = 1
+                win.setAttributes(attrs)
+            win.getDecorView().setSystemUiVisibility(256 | 512 | 1024 | 2 | 4 | 4096)
+        apply()
+    except Exception as e:  # اگر pyjnius در بیلد نباشد بازی بدون آن ادامه می‌دهد
+        print("immersive:", e)
+
+
+def layout():
+    """اندازه‌ی بوم را با نسبت تصویر گوشی/تبلت هماهنگ می‌کند (بدون نوار سیاه و بدون کشیدگی)"""
+    size = VIEW["real"].get_size()
+    if size == VIEW["size"]:
+        return
+    sw, sh = size
+    k = min(sw / W0, sh / H)
+    fw, fh = max(W0, math.ceil(sw / k)), max(H, math.ceil(sh / k))
+    VIEW.update(size=size, k=k, fw=fw, fh=fh, ox=(fw - W0) // 2, oy=(fh - H) // 2,
+                canvas=pygame.Surface((fw * SS, fh * SS)).convert())
+
+
+def open_display():
+    VIEW["real"] = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    VIEW["size"] = None
+    immersive()
+    layout()
+    return set_mode_view(False)
+
+
+def set_mode_view(wide):
+    """wide: صحنه‌ی بازی کل عرض را می‌گیرد؛ در غیر این صورت منو وسط صفحه است"""
+    global W
+    W = VIEW["fw"] if wide else W0
+    VIEW["wide"], VIEW["dx"] = wide, 0 if wide else VIEW["ox"]
+    return VIEW["canvas"].subsurface(pygame.Rect(VIEW["dx"] * SS, VIEW["oy"] * SS, W * SS, H * SS))
+
+
+@contextmanager
+def centered(app):
+    """پنجره‌ها (توقف، پیروزی، گفتگو) را وسط صفحه‌ی عریض می‌کشد"""
+    global W
+    if not VIEW["wide"]:
+        yield
+        return
+    old, width = app.screen, W
+    W, VIEW["dx"] = W0, VIEW["ox"]
+    app.screen = VIEW["canvas"].subsurface(pygame.Rect(VIEW["ox"] * SS, VIEW["oy"] * SS, W0 * SS, H * SS))
+    try:
+        yield
+    finally:
+        app.screen, W, VIEW["dx"] = old, width, 0
+
+
+def fill_margins():
+    """حاشیه‌ی باقی‌مانده را با ادامه‌ی لبه‌ی تصویر پر می‌کند"""
+    c, fw, fh = VIEW["canvas"], VIEW["fw"] * SS, VIEW["fh"] * SS
+    x0, y0 = VIEW["dx"] * SS, VIEW["oy"] * SS
+    w, h = (VIEW["fw"] if VIEW["wide"] else W0) * SS, H * SS
+
+    def stretch(src, dst):
+        if dst[2] > 0 and dst[3] > 0:
+            c.blit(pygame.transform.scale(c.subsurface(src).copy(), dst[2:]), dst[:2])
+    stretch((x0, y0, 1, h), (0, y0, x0, h))
+    stretch((x0 + w - 1, y0, 1, h), (x0 + w, y0, fw - x0 - w, h))
+    for row, top, size in ((y0, 0, y0), (y0 + h - 1, y0 + h, fh - y0 - h)):
+        if size > 0:  # رنگ میانگین لبه، تا ذرات کش نیایند
+            c.fill(pygame.transform.average_color(c, pygame.Rect(0, row, fw, 1)), (0, top, fw, size))
+
+
+def present(app):
+    if not VIEW["filled"]:
+        fill_margins()
+    real, k = VIEW["real"], VIEW["k"]
+    out = (round(VIEW["fw"] * k), round(VIEW["fh"] * k))
+    if out == real.get_size():
+        pygame.transform.scale(VIEW["canvas"], out, real)
+    else:
+        real.blit(pygame.transform.scale(VIEW["canvas"], out), (0, 0))
+    if app is not None:
+        draw_controls(app)
+    pygame.display.flip()
+
+
+def mouse_pos():
+    """آخرین محل لمس، در مختصات منطقی صفحه‌ی فعلی"""
+    x, y = PAD["tap"]
+    return (x - VIEW["dx"], y - VIEW["oy"])
+
+
+def screen_down():
+    return any(f["kind"] == "screen" for f in PAD["fingers"].values())
+
+
+# ───── دکمه‌ها ─────
+def ui_size():
+    sw, sh = VIEW["size"]
+    return sw / VIEW["k"], sh / VIEW["k"]
+
+
+def play_mode(app):
+    """کدام دسته‌ی کنترل الان لازم است"""
+    if app.anim:
+        return None
+    if app.scene == "play" and not app.paused and app.game.state == "play":
+        return "room" if app.game.room is not None else "play"
+    if app.scene == "tower" and hasattr(app, "tower") and app.tower.state == "play":
+        return "tower"
+    if app.scene == "town" and getattr(app, "dlg", None) is None:
+        return "town"
+    return None
+
+
+def buttons(app):
+    """نام -> (x, y, شعاع) در واحدهای رابط کاربری؛ همه به گوشه‌های واقعی صفحه چسبیده‌اند"""
+    mode = play_mode(app)
+    uw, uh = ui_size()
+    if mode in (None, "town"):
         return {}
-
-    def _pad_at(pos):
-        for name, b in _pads().items():
-            if math.hypot(pos[0] - b[0], pos[1] - b[1]) <= b[2] + 3:
-                return name, b
-        return None, None
-
-    def _events():
-        for f in _lifted:  # لمس‌های خیلی کوتاه یک فریم دیده می‌شوند
-            _fingers.pop(f, None)
-        _lifted.clear()
-        _touch["tap"] = None
-        out = []
-        for ev in _ev_get():
-            if ev.type in (pygame.FINGERDOWN, pygame.FINGERMOTION):
-                pos = (ev.x * W, ev.y * H)
-                name, b = _pad_at(pos)
-                new = ev.type == pygame.FINGERDOWN
-                old = _fingers.get(ev.finger_id, [None, None])[1]
-                _fingers[ev.finger_id] = [pos, name]
-                if b and not b[4] and name != old:
-                    out.append(pygame.event.Event(pygame.KEYDOWN, key=b[3]))
-                elif not b and new:
-                    _touch["tap"] = _touch["last"] = pos
-                    out.append(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(pos[0] * SS, pos[1] * SS)))
-            elif ev.type == pygame.FINGERUP:
-                _lifted.append(ev.finger_id)
-            elif ev.type == pygame.KEYDOWN and ev.key == pygame.K_AC_BACK:
-                out.append(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE))
-            elif ev.type == getattr(pygame, "APP_WILLENTERBACKGROUND", 259):  # pygame قدیمی اندروید این نام را ندارد
-                save()
-            else:
-                out.append(ev)
+    if mode == "room":
+        return {"act": (uw - 50, uh - 60, 26)}
+    out = {"fire": (uw - 82, uh - 62, 31), "jump": (uw - 29, uh - 40, 22), "dash": (uw - 28, uh - 94, 19),
+           "s0": (uw - 143, uh - 34, 19), "s1": (uw - 138, uh - 84, 19), "s2": (uw - 91, uh - 119, 22)}
+    if mode == "tower":
+        out["heal"] = (uw / 2, uh - 24, 17)
         return out
+    out.update(reload=(uw - 27, uh - 141, 15), swap=(uw - 27, uh - 177, 15), pause=(uw - 20, 19, 13),
+               parry=(uw / 2 - 42, uh - 22, 16), heal=(uw / 2, uh - 22, 16), special=(uw / 2 + 42, uh - 22, 16))
+    if "act" in _visible(app.game):
+        out["act"] = (uw / 2, uh - 66, 21)
+    return out
 
-    def _held(name):
-        return any(f[1] == name for f in _fingers.values())
 
-    class _Keys:
-        def __init__(self):
-            self.real = _keys_get()
-            self.virtual = {b[3] for n, b in _pads().items() if b[4] and _held(n)}
+_btn_cache, _ui_fonts = {}, {}
 
-        def __getitem__(self, k):
-            return k in self.virtual or self.real[k]
 
-    def _aim():
-        """هدف‌گیری خودکار روی نزدیک‌ترین دشمن"""
-        app = _touch["app"]
-        if app.scene == "play":
+def ui_text(surf, text, x, y, size, color=(255, 255, 255)):
+    k = VIEW["k"]
+    px = max(8, int(size * k))
+    font = _ui_fonts.get(px) or _ui_fonts.setdefault(px, pygame.font.Font(None, px))
+    for off, col in ((max(1, int(k / 2)), (10, 6, 20)), (0, color)):
+        img = font.render(text, True, col)
+        surf.blit(img, img.get_rect(center=(int(x * k) + off, int(y * k) + off)))
+
+
+def icon_art(s, name, c, u, col):
+    """نماد دکمه؛ u = یک‌صدم شعاع"""
+    def P(*pts):
+        pygame.draw.polygon(s, col, [(c + x * u, c + y * u) for x, y in pts])
+
+    def L(a, b, w=9):
+        pygame.draw.line(s, col, (c + a[0] * u, c + a[1] * u), (c + b[0] * u, c + b[1] * u), max(2, int(w * u)))
+        for p in (a, b):
+            pygame.draw.circle(s, col, (c + p[0] * u, c + p[1] * u), w * u / 2)
+
+    def O(x, y, r, w=0):
+        pygame.draw.circle(s, col, (c + x * u, c + y * u), r * u, int(w * u))
+    if name == "fire":  # سه گلوله
+        for x, y in ((-26, 8), (0, -8), (26, 8)):
+            pygame.draw.rect(s, col, (c + (x - 9) * u, c + (y - 12) * u, 18 * u, 36 * u))
+            P((x - 9, y - 12), (x, y - 36), (x + 9, y - 12))
+            pygame.draw.rect(s, col, (c + (x - 11) * u, c + (y + 28) * u, 22 * u, 7 * u))
+    elif name == "jump":
+        for y in (-22, 16):
+            L((-32, y + 14), (0, y - 18), 13)
+            L((0, y - 18), (32, y + 14), 13)
+    elif name == "dash":
+        for x in (-28, 12):
+            L((x - 12, -32), (x + 20, 0), 13)
+            L((x + 20, 0), (x - 12, 32), 13)
+    elif name == "reload":
+        pygame.draw.arc(s, col, (c - 40 * u, c - 40 * u, 80 * u, 80 * u), 1.2, 6.0, max(2, int(12 * u)))
+        P((14, -52), (50, -30), (14, -10))
+    elif name == "swap":
+        L((-38, -18), (24, -18), 11), P((20, -40), (48, -18), (20, 4))
+        L((38, 24), (-24, 24), 11), P((-20, 2), (-48, 24), (-20, 46))
+    elif name == "heal":
+        O(0, 16, 32)
+        pygame.draw.rect(s, col, (c - 13 * u, c - 40 * u, 26 * u, 34 * u))
+        pygame.draw.rect(s, col, (c - 20 * u, c - 50 * u, 40 * u, 12 * u))
+        pygame.draw.rect(s, (30, 20, 50), (c - 5 * u, c - 1 * u, 10 * u, 34 * u))
+        pygame.draw.rect(s, (30, 20, 50), (c - 17 * u, c + 11 * u, 34 * u, 10 * u))
+    elif name == "parry":
+        P((-38, -40), (0, -50), (38, -40), (32, 12), (0, 48), (-32, 12))
+    elif name == "special":
+        P((12, -52), (-30, 8), (-2, 8), (-14, 52), (32, -10), (4, -10))
+    elif name == "pause":
+        for x in (-30, 10):
+            pygame.draw.rect(s, col, (c + x * u, c - 38 * u, 20 * u, 76 * u), border_radius=int(6 * u))
+    elif name == "act":
+        L((0, -40), (0, 10), 18), O(0, 38, 11)
+    elif name == "lock":
+        pygame.draw.arc(s, col, (c - 20 * u, c - 42 * u, 40 * u, 50 * u), 0, math.pi, max(2, int(10 * u)))
+        pygame.draw.rect(s, col, (c - 30 * u, c - 18 * u, 60 * u, 44 * u), border_radius=int(8 * u))
+
+
+def button_face(name, r, col, down, ready=True):
+    """دکمه‌ی شیشه‌ای با حلقه‌ی نورانی؛ سه برابر بزرگ کشیده و نرم کوچک می‌شود"""
+    px = int(r * VIEW["k"])
+    key = (name, px, col, down, ready)
+    if key not in _btn_cache:
+        R = px * 3
+        c, size = int(R * 1.25), int(R * 2.5)
+        s = pygame.Surface((size, size), pygame.SRCALPHA)
+        ring = col if ready else (120, 120, 135)
+        if ready:
+            for i in range(6):
+                pygame.draw.circle(s, ring + (8 + i * 9,), (c, c), R * (1.22 - i * .035))
+        for i in range(10):
+            t = i / 9
+            base = mix((16, 12, 34), mix((16, 12, 34), ring, .55 if down else .28), t)
+            pygame.draw.circle(s, base + (200 if down else 150,), (c, c - R * .05 * t), R * (1 - t * .55))
+        pygame.draw.circle(s, ring + (245,), (c, c), R, max(3, int(R * .085)))
+        pygame.draw.circle(s, (255, 255, 255, 90), (c, c), R * .84, max(2, int(R * .025)))
+        for i in range(4):  # نشانه‌های تزئینی دور حلقه
+            a = math.pi / 4 + i * math.pi / 2
+            pygame.draw.line(s, (255, 255, 255, 210), (c + math.cos(a) * R * .9, c + math.sin(a) * R * .9),
+                             (c + math.cos(a) * R * 1.06, c + math.sin(a) * R * 1.06), max(2, int(R * .06)))
+        pygame.draw.arc(s, (255, 255, 255, 130), (c - R * .72, c - R * .76, R * 1.44, R * 1.44), .7, 2.4, max(2, int(R * .06)))
+        if name:
+            icon_art(s, name, c, R / 100 * .9, (245, 244, 255) if ready else (150, 148, 165))
+        out = max(2, int(px * 2.5))
+        _btn_cache[key] = pygame.transform.smoothscale(s, (out, out))
+    return _btn_cache[key]
+
+
+def blit_button(real, name, x, y, r, col, down=False, ready=True):
+    img = button_face(name, r * (.93 if down else 1), col, down, ready)
+    real.blit(img, img.get_rect(center=(int(x * VIEW["k"]), int(y * VIEW["k"]))))
+
+
+def cooldown_shade(real, x, y, r, frac):
+    px = int(r * VIEW["k"])
+    s = pygame.Surface((px * 2, px * 2), pygame.SRCALPHA)
+    pts = [(px, px)] + [(px + math.sin(i / 32 * math.tau * frac) * px * .96, px - math.cos(i / 32 * math.tau * frac) * px * .96) for i in range(33)]
+    pygame.draw.polygon(s, (0, 0, 0, 150), pts)
+    real.blit(s, (int(x * VIEW["k"]) - px, int(y * VIEW["k"]) - px))
+
+
+BTN_COL = dict(fire=(255, 92, 80), jump=(90, 205, 255), dash=(80, 240, 220), reload=(255, 196, 80), swap=(190, 150, 255),
+               heal=(95, 240, 140), parry=(255, 228, 110), special=(120, 200, 255), pause=(215, 215, 240), act=(255, 170, 70))
+
+
+def joy_home():
+    return (72, ui_size()[1] - 66)
+
+
+def draw_controls(app):
+    mode = play_mode(app)
+    if mode is None:
+        return
+    real, k = VIEW["real"], VIEW["k"]
+    held = PAD["held"]
+    bx, by = PAD["base"] or joy_home()
+    jx, jy = PAD["joy"]
+    ring = button_face("", 39, (150, 170, 255), bool(PAD["base"])).copy()
+    ring.set_alpha(255 if PAD["base"] else 125)
+    real.blit(ring, ring.get_rect(center=(int(bx * k), int(by * k))))
+    blit_button(real, "", bx + jx * 30, by + jy * 30, 17, (235, 235, 255), True)
+    for name, (x, y, r) in buttons(app).items():
+        down = name in held
+        if name[0] == "s" and name[1:].isdigit():
+            i = int(name[1])
+            nm, _, elem = WEAPON_SKILLS[S["gun"]][i]
+            col, lvl = ELEMENTS[elem], weapon_level(S["gun"])[0]
+            locked = lvl < SKILL_REQ[i]
+            if mode == "play":
+                g = app.game
+                left = g.cool[i] / skill_cooldown(S["gun"], i) if g.cool[i] else 0
+                secs, ready = g.cool[i] // 60 + 1, not left and g.stam >= SKILL_COST[i]
+            else:
+                w = app.tower
+                left = (w.c1 / 300, w.c2 / 480, 0)[i]
+                secs, ready = (w.c1, w.c2, 0)[i] // 60 + 1, not left and (i < 2 or w.combo >= 20)
+            blit_button(real, "lock" if locked else "", x, y, r, col, down, ready and not locked)
+            if locked:
+                ui_text(real, f"Lv{SKILL_REQ[i]}", x, y + r * .55, 11, (255, 220, 120))
+            elif left:
+                cooldown_shade(real, x, y, r, min(1, left))
+                ui_text(real, str(secs), x, y, 19)
+            else:
+                ui_text(real, ("I", "II", "ULT")[i], x, y, 20 if i < 2 else 18, col)
+            ui_text(real, nm, x, y - r - 5, 10)
+            continue
+        ready = True
+        if mode == "play":
             g = app.game
-            p = g.p
-            near = [e for e in g.enemies if abs(e.x - p.x) < 300]
-            if near:
-                e = min(near, key=lambda e: math.hypot(e.x - p.x, e.y - p.y))
-                return e.x + e.w / 2 - g.cam, e.y + e.h / 2
-            return p.x - g.cam + 5 + g.face * 90, p.y + 9
+            if name == "heal":
+                ready = S["potions"] > 0
+            elif name == "parry":
+                ready = g.parry_cd == 0
+            elif name == "special":
+                ready = g.combo >= 15
+            elif name == "dash":
+                ready = getattr(g, "dash_cd", 0) == 0
+        elif name == "heal":
+            ready = S["potions"] > 0
+        if name == "fire":
+            aim = PAD["aim"]
+            blit_button(real, "fire", x, y, r, BTN_COL["fire"], down)
+            if aim:  # دسته‌ی هدف‌گیری
+                blit_button(real, "", x + aim[0] * 34, y + aim[1] * 34, 13, (255, 210, 200), True)
+            continue
+        blit_button(real, name, x, y, r, BTN_COL[name], down, ready)
+        if name == "heal":
+            ui_text(real, str(S["potions"]), x + r * .75, y - r * .7, 13)
+    if PAD["aim"] and mode in ("play", "tower"):
+        px, py = actor_pos(app)
+        ax, ay = PAD["aim"]
+        for i in range(2, 12):
+            d = i * 11
+            pygame.draw.circle(real, (255, 255, 255) if i % 2 else (255, 90, 80),
+                               (int((px + ax * d) * k), int((py + VIEW["oy"] + ay * d) * k)), max(2, int(k * (2.2 - i * .12))))
+
+
+def actor_pos(app):
+    if app.scene == "play":
+        g = app.game
+        return g.p.x - g.cam + 5, g.p.y + 9
+    w = app.tower
+    return w.x, w.y - w.z - 9
+
+
+def aim_point(app):
+    """هدف: جهت دسته‌ی تیر، وگرنه نزدیک‌ترین دشمن"""
+    px, py = actor_pos(app)
+    if PAD["aim"]:
+        return px + PAD["aim"][0] * 120, py + PAD["aim"][1] * 120
+    if app.scene == "play":
+        g = app.game
+        near = [e for e in g.enemies if abs(e.x - g.p.x) < W * .65]
+        if near:
+            e = min(near, key=lambda e: math.hypot(e.x - g.p.x, e.y - g.p.y))
+            return e.x + e.w / 2 - g.cam, e.y + e.h / 2
+        return px + g.face * 90, py
+    w = app.tower
+    if w.foes:
+        f = min(w.foes, key=lambda f: math.hypot(f["x"] - w.x, f["y"] - w.y))
+        return f["x"], f["y"] - 8
+    return px + w.face * 90, py
+
+
+def press(app, name):
+    mode = play_mode(app)
+    if name == "pause":
+        app.paused, app.buffer = True, 0
+    elif mode == "room":
+        app.game.act()
+    elif mode == "play":
+        g = app.game
+        if name[0] == "s" and name[1:].isdigit():
+            tx, ty = aim_point(app)
+            g.skill(int(name[1]), (tx + g.cam, ty))
+        elif name == "dash":
+            g.start_dash()
+        elif name == "reload":
+            g.reload()
+        elif name == "swap":
+            g.switch()
+        elif name in ("heal", "parry", "special", "act"):
+            _do(g, name)
+        elif name == "fire":
+            app.buffer = 8  # یک ضربه‌ی کوتاه هم حتماً شلیک می‌کند
+    elif mode == "tower":
         w = app.tower
-        if w.foes:
-            f = min(w.foes, key=lambda f: math.hypot(f["x"] - w.x, f["y"] - w.y))
-            return f["x"], f["y"] - 8
-        return w.x + w.face * 90, w.y - 10
+        if name[0] == "s" and name[1:].isdigit():
+            w.skill(int(name[1]))
+        elif name == "dash":
+            w.dash, w.inv = 9, max(w.inv, 14)
+            bump("dashes")
+        elif name == "heal" and S["potions"] > 0 and w.hp < w.maxhp:
+            S["potions"] -= 1
+            w.hp = min(w.maxhp, w.hp + w.maxhp * .4)
+            bump("potions_used")
 
-    def _pos():
-        if _touch["tap"]:
-            x, y = _touch["tap"]
-        elif _pads():
-            x, y = _aim()
+
+def finger_move(app, f, x, y):
+    if f["kind"] == "joy":
+        bx, by = PAD["base"]
+        dx, dy = (x - bx) / 30, (y - by) / 30
+        d = math.hypot(dx, dy)
+        if d < .22:
+            PAD["joy"] = (0.0, 0.0)
         else:
-            x, y = _touch["last"]
-            for f in _fingers.values():
-                x, y = f[0]
-        return int(x * SS), int(y * SS)
+            PAD["joy"] = (dx / max(1, d), dy / max(1, d))
+    elif f["kind"] == "fire":
+        dx, dy = x - f["start"][0], y - f["start"][1]
+        d = math.hypot(dx, dy)
+        if d > 9:  # کشیدن انگشت = هدف‌گیری دستی
+            PAD["aim"] = (dx / d, dy / d)
 
-    def _pressed(*a):
-        if _pads():
-            return (_held("fire"), False, False)
-        return (bool(_fingers), False, False)
 
-    def _init_touch(self):
-        _init6(self)
-        _touch["app"] = self
+def finger_event(app, ev):
+    sw, sh = VIEW["size"]
+    x, y = ev.x * sw / VIEW["k"], ev.y * sh / VIEW["k"]
+    fingers = PAD["fingers"]
+    if ev.type == pygame.FINGERUP:
+        f = fingers.pop(ev.finger_id, None)
+        if f and f["kind"] == "joy":
+            PAD["base"], PAD["joy"] = None, (0.0, 0.0)
+        elif f and f["kind"] == "fire":
+            PAD["aim"] = None
+        PAD["held"] = {v["name"] for v in fingers.values() if v.get("name")}
+        return
+    if ev.type == pygame.FINGERMOTION:
+        if ev.finger_id in fingers:
+            finger_move(app, fingers[ev.finger_id], x, y)
+        return
+    mode = play_mode(app)
+    hit = None
+    for name, (bx, by, r) in buttons(app).items():
+        if math.hypot(x - bx, y - by) <= r + 4:
+            hit = name
+            break
+    uw, uh = ui_size()
+    if hit:
+        fingers[ev.finger_id] = dict(kind="fire" if hit == "fire" else "button", name=hit, start=(x, y))
+        PAD["held"].add(hit)
+        press(app, hit)
+    elif mode and x < uw * .4 and y > uh * .32 and PAD["base"] is None:
+        PAD["base"] = (max(45, x), min(uh - 45, y))
+        fingers[ev.finger_id] = dict(kind="joy")
+    else:
+        fingers[ev.finger_id] = dict(kind="screen")
+        PAD["tap"] = (x, y)
+        app.click = True
+        if mode not in ("play", "tower"):
+            app.ripples.append([x - VIEW["dx"], y - VIEW["oy"], 0])
 
-    def _fx_touch(self):
-        for name, (x, y, r, _, _, label) in _pads().items():
-            if not label:
-                continue
-            s = pygame.Surface((r * 2 * SS, r * 2 * SS), pygame.SRCALPHA)
-            pygame.draw.circle(s, (20, 16, 40, 190 if _held(name) else 105), (r * SS, r * SS), r * SS)
-            pygame.draw.circle(s, (255, 255, 255, 170), (r * SS, r * SS), r * SS, 2)
-            self.screen.blit(s, (int((x - r) * SS), int((y - r) * SS)))
-            self.text(label, x, y, 14 if len(label) > 1 else 22, (255, 255, 255))
-        _fx6(self)
 
-    pygame.event.get, pygame.key.get_pressed = _events, _Keys
-    pygame.mouse.get_pos, pygame.mouse.get_pressed = _pos, _pressed
-    App.__init__, App.effects = _init_touch, _fx_touch
+def release_all():
+    PAD.update(fingers={}, joy=(0.0, 0.0), base=None, aim=None, held=set())
+
+
+def back_pressed(app):
+    """دکمه‌ی برگشت اندروید"""
+    if app.scene == "play" and app.game.state == "play":
+        app.paused, app.buffer = not app.paused, 0
+    elif app.scene == "town" and getattr(app, "dlg", None):
+        app.dlg = None
+    elif app.scene != "menu":
+        app.go(app.back_to())
+    release_all()
+
+
+class Keys:
+    """کلیدهای مجازی که منطق بازی از جوی‌استیک و دکمه‌ها می‌خواند"""
+    def __init__(self):
+        jx, jy = PAD["joy"]
+        self.down = {key for key, on in ((pygame.K_a, jx < -.3), (pygame.K_d, jx > .3), (pygame.K_w, jy < -.85),
+                                         (pygame.K_s, jy > .7), (pygame.K_LSHIFT, abs(jx) > .93),
+                                         (pygame.K_SPACE, "jump" in PAD["held"])) if on}
+
+    def __getitem__(self, k):
+        return k in self.down
+
+
+def _play_android(self):
+    g = self.game
+    if self.paused:
+        self.draw_game()
+        veil = pygame.Surface(self.screen.get_size())
+        veil.fill((6, 4, 14))
+        veil.set_alpha(170)
+        self.screen.blit(veil, (0, 0))
+        with centered(self):
+            self.draw_pause()
+        return
+    if g.state == "play":
+        self.buffer -= 1
+        if g.room is not None:
+            g.update(Keys(), aim_point(self), False)
+        else:
+            g.update(Keys(), aim_point(self), "fire" in PAD["held"] or self.buffer > 0 or self.auto)
+    self.draw_game()
+    if g.state == "talk":
+        self.talk()
+    elif g.state != "play":
+        win = g.state == "win"
+        with centered(self):
+            self.panel(90, 55, 300, 140, alpha=240)
+            self.text("VICTORY!" if win else "YOU DIED", 240, 80, 40)
+            self.text(f"Coins earned: {g.earned}   Player Lv {S['level']}", 240, 110)
+            if S["points"] and self.button(f"LEVEL UP! ({S['points']})", 240, 135, color=self.rarity(5)):
+                self.go("upgrade")
+            draw_astral(self.screen, 165, 153, 6, self.t)
+            self.text(f"+{getattr(g, 'got_astral', 0)} Astralite    +{getattr(g, 'got_cores', 0)} XP cores", 250, 153, 16)
+            if self.button("Retry", 145, 175, 90):
+                self.start(g.n)
+            if win and g.n < LEVELS:
+                if self.button("Next", 240, 175, 90):
+                    self.start(g.n + 1)
+            elif self.button("Levels", 240, 175, 90):
+                self.go("levels")
+            if self.button("Menu", 335, 175, 90):
+                self.go("menu")
+
+
+def _backdrop_android(self):
+    if VIEW["wide"]:
+        ui_backdrop(self.screen, S["theme"], self.t)
+        return
+    global W, H
+    old = H
+    W, H = VIEW["fw"], VIEW["fh"]
+    ui_backdrop(VIEW["canvas"], S["theme"], self.t)
+    W, H, VIEW["filled"] = W0, old, True
+
+
+def is_wide(app):
+    if app.anim:
+        return False
+    if app.scene == "play":
+        return app.game.room is None and app.game.state != "talk"
+    return app.scene in ("town", "tower")
+
+
+def _run_android(self):
+    clock, running, frames = pygame.time.Clock(), True, 0
+    mode = None
+    while running:
+        self.click = False
+        layout()
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                running = False
+            elif ev.type in (pygame.FINGERDOWN, pygame.FINGERMOTION, pygame.FINGERUP):
+                finger_event(self, ev)
+            elif ev.type == pygame.KEYDOWN and ev.key in (pygame.K_AC_BACK, pygame.K_ESCAPE):
+                back_pressed(self)
+            elif ev.type == getattr(pygame, "APP_WILLENTERBACKGROUND", 259):
+                save()
+                release_all()
+                if self.scene == "play" and self.game.state == "play":
+                    self.paused = True
+            elif ev.type in (getattr(pygame, "APP_DIDENTERFOREGROUND", 262), getattr(pygame, "WINDOWFOCUSGAINED", -1)):
+                immersive()
+        if play_mode(self) != mode:  # با عوض‌شدن صحنه انگشت‌های قبلی رها می‌شوند
+            mode = play_mode(self)
+            PAD.update(joy=(0.0, 0.0), base=None, aim=None, held=set())
+            for f in PAD["fingers"].values():
+                f.update(kind="old", name=None)
+        self.screen = set_mode_view(is_wide(self))
+        VIEW["filled"] = False
+        self.frame()
+        self.effects()
+        present(self)
+        frames += 1
+        if frames % 240 == 1:
+            immersive()
+        clock.tick(60)
+    save()
+    pygame.quit()
+
+
+# ───── صفحه‌ی بارگذاری ─────
+TIPS = ("Drag the fire button to aim by hand.", "Tap the fire button for auto aim.", "Push the stick all the way to run.",
+        "Visit Lumina City for daily quests.", "Parry just before a hit lands.")
+
+
+def loading_screen(app):
+    """انیمیشن ورود؛ هم‌زمان تصویرها را از قبل می‌سازد تا بازی بعدش گیر نکند"""
+    global _ground_cache
+    guns = list(GUNS)
+    jobs = [lambda n=n: (gun_image(n, .75), gun_icon(n, 60, 36)) for n in guns]
+    jobs += [lambda f=f, d=d: skin_image(S["skin"], f, d, .8) for f in range(15) for d in (1, -1)]
+    jobs += [lambda n=n: npc_image(n[1], 12, 1) for n in NPCS]
+
+    def ground():
+        global _ground_cache
+        _ground_cache = _town_ground()
+    jobs.append(ground)
+    total, done, t, frames = len(jobs), 0, 0, 150
+    tip = random.choice(TIPS)
+    clock = pygame.time.Clock()
+    while t < frames or jobs:
+        for ev in pygame.event.get():
+            if ev.type == pygame.QUIT:
+                pygame.quit()
+                sys.exit()
+        layout()
+        app.screen = set_mode_view(True)
+        VIEW["filled"] = False
+        start = pygame.time.get_ticks()
+        while jobs and pygame.time.get_ticks() - start < 8:
+            jobs.pop(0)()
+            done += 1
+        sc, cx = app.screen, W / 2
+        app.t = t
+        ui_backdrop(sc, 0, t * 2)
+        for i, ch in enumerate("PIXEL SHOOTER"):
+            k = max(0, min(1, (t - i * 4) / 26))
+            back = 1 + 2.7 * (k - 1) ** 3 + 1.7 * (k - 1) ** 2  # فرود با کمی جهش
+            x, y = cx + (i - 6) * 24, -30 + 100 * back + (math.sin((t - i * 6) / 9) * 3 if k == 1 else 0)
+            for ox, oy in ((-2, 0), (2, 0), (0, -2), (0, 3)):
+                app.text(ch, x + ox, y + oy, 40, (90, 50, 200))
+            app.text(ch, x, y, 40, (255, 190 + int(50 * math.sin(t / 14 - i / 2)), 255))
+        p = min(done / total, t / frames)
+        left, width = cx - 140, 280
+        D.rect(sc, (30, 20, 60), (left - 3, 204, width + 6, 16), radius=8)
+        D.rect(sc, (170, 130, 255), (left, 207, max(6, width * p), 10), radius=5)
+        D.rect(sc, (245, 230, 255), (left + 3, 208, max(0, width * p - 6), 2), radius=1)
+        run_x = left + width * p
+        for i in range(12):
+            D.circle(sc, (255, 210 - i * 10, 90 + i * 12), (run_x - 10 - i * 7 - t * 3 % 7, 196 + math.sin(t / 4 + i) * 4), max(.6, 3 - i * .22))
+        app.hero(run_x, 204, S["skin"], 1.2, t / 4)
+        app.text(f"{int(p * 100)}%", cx, 232, 22, (255, 230, 150), True)
+        app.text(tip, cx, 252, 16, (215, 205, 245), True)
+        if t < 18:
+            veil = pygame.Surface(sc.get_size())
+            veil.set_alpha(255 - t * 14)
+            sc.blit(veil, (0, 0))
+        present(None)
+        t += 1
+        clock.tick(60)
+    app.trans = 18
+    release_all()
+
+
+def _init_android(self):
+    _init_base(self)
+    self.intro = 999
+    loading_screen(self)
+
+
+_init_base = App.__init__
+App.__init__, App.play_frame, App.run, App.backdrop = _init_android, _play_android, _run_android, _backdrop_android
+
+
+# ───── NPCهای تازه و ظاهر بهتر ─────
+NPCS += [
+    ("Aria the Ranger", "Moss Ranger", 300, 300, "quest", "I track what hunts at night. Care to help?"),
+    ("Chef Momo", "Honey Baker", 520, 330, "quest", "Fresh buns for anyone who clears the road!"),
+    ("Stargazer Neo", "Celestial Judge", 1090, 300, "quest", "The stars wrote your name. Check it out."),
+    ("Yuki", "Snow Dancer", 380, 450, "talk", "Dance with the dash, not against it."),
+    ("Scout Finn", "Sun Guardian", 820, 370, "talk", "Secret rooms hide eggs. Look for doors!"),
+    ("Rosa the Florist", "Peach Blossom", 700, 480, "talk", "A flower for the hero. Don't crush it."),
+]
+PROPS = {"Mira the Guide": "lantern", "Captain Rook": "banner", "Elder Wen": "staff", "Pip": "bread", "Sister Nyra": "orb",
+         "Kael the Duelist": "sword", "Professor Quill": "book", "Madame Vivi": "bag", "Borin the Smith": "hammer",
+         "Luna the Keeper": "egg", "Tailor Sen": "scissors", "Archivist Ivo": "book", "Sage Orin": "orb", "Healer Ama": "potion",
+         "Gatekeeper Zed": "staff", "Old Fisher": "rod", "Little Sol": "balloon", "Bard Elio": "lute", "Aria the Ranger": "bow",
+         "Chef Momo": "bread", "Stargazer Neo": "staff", "Yuki": "orb", "Scout Finn": "lantern", "Rosa the Florist": "flower"}
+ROLE_COL = dict(quest=(255, 210, 70), shop=(255, 130, 190), smith=(255, 150, 80), pets=(130, 230, 170), tailor=(200, 150, 255),
+                archive=(130, 180, 255), sage=(180, 140, 255), healer=(110, 240, 200), tower=(190, 120, 255), guide=(100, 220, 255),
+                talk=(220, 220, 235))
+
+
+def npc_prop(sc, kind, x, y, t, face, col):
+    hx, hy = x + face * 13, y - 20
+    wood, gold = (130, 88, 54), (255, 205, 80)
+    bob = math.sin(t / 18 + x * .1) * 1.5
+    if kind == "lantern":
+        D.circle(sc, (255, 225, 140), (hx, hy + 6), 7 + bob * .5, .5), D.rect(sc, gold, (hx - 3, hy + 2, 6, 8), radius=2)
+        D.line(sc, wood, (hx, hy - 3), (hx, hy + 2), 1)
+    elif kind == "banner":
+        D.line(sc, wood, (hx, y - 2), (hx, y - 46), 2)
+        D.polygon(sc, (200, 50, 70), [(hx, y - 45), (hx + face * 16, y - 42 + bob), (hx + face * 12, y - 36), (hx + face * 16, y - 31 - bob), (hx, y - 33)])
+    elif kind == "staff":
+        D.line(sc, wood, (hx, y - 2), (hx, y - 36), 2), D.circle(sc, col, (hx, y - 39 + bob), 4), D.circle(sc, (255, 255, 255), (hx - 1, y - 40 + bob), 1.3)
+    elif kind == "bread":
+        D.ellipse(sc, (176, 110, 50), (hx - 7, hy, 14, 8)), D.ellipse(sc, (236, 180, 100), (hx - 6, hy, 12, 5))
+    elif kind == "orb":
+        D.circle(sc, col, (hx + face * 3, hy - 6 + bob * 2), 5), D.circle(sc, (255, 255, 255), (hx + face * 3 - 1.5, hy - 7.5 + bob * 2), 1.6)
+        D.circle(sc, col, (hx + face * 3, hy - 6 + bob * 2), 8, .5)
+    elif kind == "sword":
+        D.line(sc, (225, 235, 250), (hx, hy), (hx + face * 9, hy - 19), 2.5), D.line(sc, gold, (hx - 3, hy - 3), (hx + 5, hy + 1), 2)
+    elif kind == "book":
+        D.rect(sc, (150, 50, 60), (hx - 6, hy - 2, 12, 10), radius=1), D.rect(sc, (245, 238, 220), (hx - 4, hy, 9, 6))
+        D.line(sc, wood, (hx, hy), (hx, hy + 6), .5)
+    elif kind == "hammer":
+        D.line(sc, wood, (hx, hy + 8), (hx + face * 6, hy - 9), 2), D.rect(sc, (140, 150, 170), (hx + face * 6 - 6, hy - 15, 12, 7), radius=2)
+    elif kind == "bag":
+        D.rect(sc, (220, 60, 120), (hx - 5, hy + 3, 11, 10), radius=3), D.arc(sc, gold, (hx - 3, hy - 2, 7, 10), 0, 3.14, 1)
+    elif kind == "egg":
+        D.ellipse(sc, (245, 240, 255), (hx - 5, hy - 2, 10, 13)), D.circle(sc, (130, 220, 170), (hx - 1, hy + 2), 1.8), D.circle(sc, (255, 150, 190), (hx + 2, hy + 6), 1.4)
+    elif kind == "scissors":
+        for s in (-1, 1):
+            D.line(sc, (210, 220, 235), (hx - 4, hy + 4 + s * 3), (hx + 6, hy + 4 - s * 3), 1), D.circle(sc, gold, (hx - 5, hy + 4 + s * 3), 2, .7)
+    elif kind == "potion":
+        D.circle(sc, (235, 80, 110), (hx, hy + 6), 5), D.rect(sc, (220, 235, 255), (hx - 2, hy - 2, 4, 5)), D.rect(sc, wood, (hx - 2, hy - 4, 4, 2.5))
+    elif kind == "rod":
+        D.line(sc, wood, (hx, hy + 6), (hx + face * 18, hy - 20), 1), D.line(sc, (230, 240, 255), (hx + face * 18, hy - 20), (hx + face * 20, hy + 6 + bob * 3), .5)
+        D.circle(sc, (255, 90, 90), (hx + face * 20, hy + 7 + bob * 3), 2)
+    elif kind == "balloon":
+        D.line(sc, (90, 90, 110), (hx, hy), (hx + bob * 2, y - 46), .5), D.ellipse(sc, (255, 90, 110), (hx + bob * 2 - 6, y - 60, 12, 15))
+    elif kind == "lute":
+        D.ellipse(sc, (190, 120, 60), (hx - 8, hy, 13, 11)), D.line(sc, wood, (hx, hy + 4), (hx + face * 9, hy - 9), 2.5), D.circle(sc, (60, 34, 24), (hx - 2, hy + 5), 2)
+        k = (t * .6 + x) % 40
+        D.circle(sc, gold, (hx + 8 + math.sin(k / 5) * 4, hy - 8 - k * .6), 1.8)
+    elif kind == "bow":
+        D.arc(sc, wood, (hx - 9, hy - 14, 14, 28), -1.4, 1.4, 2) if face > 0 else D.arc(sc, wood, (hx - 5, hy - 14, 14, 28), 1.74, 4.54, 2)
+        D.line(sc, (235, 235, 245), (hx - face, hy - 13), (hx - face, hy + 13), .5)
+    elif kind == "flower":
+        D.line(sc, (60, 150, 80), (hx, hy + 8), (hx, hy - 4), 1)
+        for i in range(5):
+            D.circle(sc, (255, 130, 180), (hx + math.cos(i * 1.256) * 3.5, hy - 6 + math.sin(i * 1.256) * 3.5), 2.6)
+        D.circle(sc, gold, (hx, hy - 6), 2)
+
+
+def npc_dress(app, n, x, y, t, face):
+    """وسیله‌ی دست، هاله‌ی پا و پلاک اسم"""
+    name, role = n[0], n[4]
+    col = ROLE_COL[role]
+    sc = app.screen
+    npc_prop(sc, PROPS.get(name, "orb"), x, y, t, face, col)
+    for i in range(3):  # ذره‌های درخشان
+        k = (t * .5 + i * 17 + x) % 44
+        D.circle(sc, col, (x + math.sin(t / 20 + i * 2.1) * 13, y - k), max(.5, 1.6 - k / 34))
+    width = app.fonts[14].size(name)[0] / SS + 10
+    D.rect(sc, (20, 14, 40), (x - width / 2, y - 54, width, 11), radius=5)
+    D.rect(sc, col, (x - width / 2, y - 54, width, 11), .7, radius=5)
+    app.text(name, x, y - 48.5, 14, (255, 255, 255))
 
 
 S = load()
@@ -8513,19 +8992,21 @@ def show_crash():
     except OSError:
         pass
     pygame.init()
-    screen = pygame.display.set_mode((960, 540), pygame.SCALED)
+    real = pygame.display.set_mode((0, 0), pygame.FULLSCREEN)
+    screen = pygame.Surface((960, 540))
     font = pygame.font.Font(None, 24)
     lines = [line[i:i + 95] for line in text.split("\n") for i in range(0, max(1, len(line)), 95)][-22:]
     start = pygame.time.get_ticks()
     while True:
         for ev in pygame.event.get():
             late = pygame.time.get_ticks() - start > 3000
-            if ev.type == pygame.QUIT or (late and ev.type in (pygame.KEYDOWN, pygame.MOUSEBUTTONDOWN)):
+            if ev.type == pygame.QUIT or (late and ev.type in (pygame.KEYDOWN, pygame.FINGERDOWN)):
                 return
         screen.fill((40, 10, 20))
         screen.blit(font.render("GAME CRASHED - take a screenshot of this", True, (255, 220, 100)), (10, 8))
         for i, line in enumerate(lines):
             screen.blit(font.render(line, True, (255, 255, 255)), (10, 36 + i * 22))
+        pygame.transform.scale(screen, real.get_size(), real)
         pygame.display.flip()
         pygame.time.wait(50)
 
