@@ -15,9 +15,22 @@ jobs:
           java-version: "17"
       - run: |
           sudo apt-get update
-          sudo apt-get install -y zip unzip autoconf automake libtool libtool-bin pkg-config zlib1g-dev libncurses5-dev cmake libffi-dev libssl-dev libltdl-dev
+          sudo apt-get install -y zip unzip autoconf automake libtool libtool-bin libltdl-dev pkg-config zlib1g-dev libncurses5-dev libtinfo5 cmake libffi-dev libssl-dev
       - run: pip install buildozer==1.5.0 cython==0.29.36 setuptools virtualenv
-      - run: buildozer -v android debug
+      - name: Build
+        shell: bash
+        run: buildozer -v android debug 2>&1 | tee log.txt
+      - name: SHOW ERROR
+        if: failure()
+        run: |
+          grep -nE "Error|error:|ERROR|not found|No such file|FAILED" log.txt | tail -n 15
+          echo "---------- END ----------"
+          tail -n 25 log.txt
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: error-log
+          path: log.txt
       - uses: actions/upload-artifact@v4
         with:
           name: PixelShooter-apk
