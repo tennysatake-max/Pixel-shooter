@@ -15,7 +15,7 @@ jobs:
           java-version: "17"
       - run: |
           sudo apt-get update
-          sudo apt-get install -y zip unzip autoconf automake libtool libtool-bin pkg-config zlib1g-dev libncurses5-dev cmake libffi-dev libssl-dev
+          sudo apt-get install -y zip unzip autoconf automake libtool libtool-bin pkg-config zlib1g-dev libncurses5-dev cmake libffi-dev libssl-dev libltdl-dev
       - run: pip install buildozer==1.5.0 cython==0.29.36 setuptools virtualenv
       - run: buildozer -v android debug
       - uses: actions/upload-artifact@v4
