@@ -4,7 +4,7 @@ package.name = pixelshooter
 package.domain = org.mygame
 source.dir = .
 source.include_exts = py,png,json
-version = 4.0
+version = 5.0
 requirements = python3==3.10.12,hostpython3==3.10.12,pygame,pyjnius,android
 orientation = landscape
 fullscreen = 1

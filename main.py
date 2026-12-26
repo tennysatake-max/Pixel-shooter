@@ -3930,11 +3930,11 @@ class App:
         mouse = (tx, ty)
         x, y = p.x - cam, p.y
         melee = GUNS[S["gun"]][7] == "melee"
+        hold = None
         if g.inv <= 0 or g.inv % 8 < 4:
             moving_x = abs(g.vx) > .2 and p.ground
             frame = 14 if not p.ground or getattr(g, 'dash', 0) else int(p.x / 3.5) % 12 if moving_x else 12 + (self.t // 40) % 2
-            img = skin_image(S["skin"], frame, g.face, 1.05)
-            sc.blit(img, (int((x + 5) * SS - img.get_width() / 2), int((y + 18) * SS - 76 * 1.05)))
+            hold = rig_in_game(self, sc, g, frame, x, y, mouse)
         for i, idx in enumerate(S["worn"]):
             if idx >= 0:
                 col = GUNS[list(GUNS)[idx // 3 % len(GUNS)]][6]
@@ -3947,14 +3947,15 @@ class App:
         # سلاح در دست
         gun = GUNS[S["gun"]]
         a = math.atan2(mouse[1] - y - 9, mouse[0] - x - 5)
-        hx, hy = x + 5 + 4 * g.face, y + 8
+        hx, hy = hold["grip"] if hold else (x + 5 + 4 * g.face, y + 8)
         if melee:
             swing = (5 - g.swing) * .34 if g.swing > 0 else -1.1 + math.sin(t / 15) * .12
             angles = [a + (swing - i * .35) * g.face for i in (2, 1, 0)] if g.swing > 0 else [a + swing * g.face]
         else:
             kick = max(0, g.flash)
             angles = [a + (g.reloading * .42 if g.reloading else -kick * .07 * g.face)]
-            hx, hy = hx - math.cos(a) * kick, hy - math.sin(a) * kick
+            if not hold:
+                hx, hy = hx - math.cos(a) * kick, hy - math.sin(a) * kick
         src = gun_image(S["gun"], .72)
         gx, gy = (GRIP[0] + 1) * .72, (GRIP[1] + 1) * .72
         art_ = pygame.Surface((int((src.get_width() - gx) * 2), int(gy * 2)), pygame.SRCALPHA)
@@ -3965,6 +3966,8 @@ class App:
             rot = pygame.transform.rotate(art_, -math.degrees(ang))
             rot.set_alpha(255 if i == len(angles) - 1 else 80 + i * 50)
             sc.blit(rot, rot.get_rect(center=(int(hx * SS), int(hy * SS))))
+        if hold:
+            hold["front"]()
         reach = (src.get_bounding_rect().right - gx) / SS
         tip = (hx + math.cos(a) * reach, hy + math.sin(a) * reach)
         if gun[0] >= 4:
@@ -7401,7 +7404,6 @@ def _menu(self):
     if S["pet"] in PETS:
         img = pet_image(S["pet"], self.t)
         self.screen.blit(img, img.get_rect(center=(430 * SS, int((190 + math.sin(self.t / 20) * 4) * SS))))
-    self.icon(S["gun"], 374, 240, 120, 24)
     self.text(S["skin"], 374, 82, 22)
 
 
@@ -7936,7 +7938,6 @@ def layout():
 
 def open_display():
     """بوم هم‌نسبت با صفحه؛ بزرگ‌کردنش را کارت گرافیک گوشی انجام می‌دهد (خیلی سریع‌تر)"""
-    os.environ["SDL_RENDER_SCALE_QUALITY"] = "1"
     pygame.display.init()
     VIEW["size"] = None
     try:
@@ -7944,6 +7945,8 @@ def open_display():
         sw, sh = max(sw, sh), min(sw, sh)
         k = min(sw / W0, sh / H)
         fw, fh = max(W0, round(sw / k)), max(H, round(sh / k))
+        ratio = sh / (fh * SS)
+        os.environ["SDL_RENDER_SCALE_QUALITY"] = "0" if abs(ratio - round(ratio)) < .03 else "1"
         real = pygame.display.set_mode((fw * SS, fh * SS), pygame.SCALED | pygame.FULLSCREEN)
         VIEW.update(gpu=True, real=real, canvas=real, size=(fw * SS, fh * SS), k=float(SS), fw=fw, fh=fh, ox=(fw - W0) // 2, oy=(fh - H) // 2)
     except pygame.error as e:  # اگر GPU در دسترس نبود، مقیاس‌دهی نرم‌افزاری
@@ -9974,7 +9977,504 @@ def _draw_barrage(self, s, cam, f, c, light):
 Game.cast_ultimate, Game.draw_ultimate = _cast_barrage, _draw_barrage
 
 
+# ═════════════════ آپدیت ۷: شخصیت‌های زنده (دست، پا، مو، پلک) و مردم لومینا ═════════════════
+RIG = json.loads('{"Hero":{"n":37,"h":74,"e":[104,76,30],"t":[30,80],"g":false,"c":[61,44,68],"s":[248,187,161],"b":[417,809,120,148]},"Archer":{"n":38,"h":70,"e":[91,60,26],"t":[30,64],"g":false,"c":[77,67,62],"s":[247,191,168],"b":[1618,809,136,136]},"Soldier":{"n":35,"h":70,"e":[75,54,25],"t":[22,68],"g":false,"c":[73,64,60],"s":[242,177,152],"b":[1513,809,103,138]},"Detective":{"n":32,"h":74,"e":[80,56,24],"t":[18,80],"g":false,"c":[98,70,64],"s":[236,181,158],"b":[979,809,89,144]},"Monk":{"n":30,"h":70,"e":[66,60,18],"t":[20,76],"g":true,"c":[117,78,77],"s":[245,181,150],"b":[1756,809,85,136]},"Forest":{"n":32,"h":64,"e":[86,64,24],"t":[30,68],"g":false,"c":[89,78,70],"s":[242,181,157],"b":[771,809,113,147]},"Miner":{"n":32,"h":72,"e":[86,56,24],"t":[25,70],"g":false,"c":[90,70,73],"s":[238,180,153],"b":[1070,809,124,144]},"Cowboy":{"n":34,"h":70,"e":[80,56,24],"t":[18,76],"g":false,"c":[77,60,65],"s":[230,171,156],"b":[539,809,106,148]},"Gladiator":{"n":34,"h":72,"e":[100,0,-1],"t":[28,75],"g":true,"c":[103,71,66],"s":[243,213,136],"b":[647,809,122,148]},"Hacker":{"n":34,"h":72,"e":[98,68,-1],"t":[30,78],"g":true,"c":[43,41,62],"s":[228,190,151],"b":[1196,809,111,144]},"Diver":{"n":34,"h":70,"e":[64,0,-1],"t":[22,80],"g":false,"c":[84,69,69],"s":[215,179,119],"b":[1843,809,79,132]},"Firefighter":{"n":34,"h":70,"e":[72,67,27],"t":[22,80],"g":false,"c":[116,68,62],"s":[229,177,163],"b":[1428,809,83,140]},"Santa":{"n":42,"h":78,"e":[101,72,22],"t":[40,85],"g":false,"c":[109,57,49],"s":[228,185,170],"b":[1309,809,117,144]},"Ninja":{"n":32,"h":66,"e":[106,68,19],"t":[28,75],"g":false,"c":[53,44,64],"s":[236,175,155],"b":[1523,629,111,159]},"Pirate":{"n":32,"h":68,"e":[115,60,21],"t":[26,75],"g":false,"c":[129,37,45],"s":[230,178,162],"b":[497,629,120,165]},"Knight":{"n":36,"h":68,"e":[89,0,-1],"t":[30,80],"g":false,"c":[83,58,80],"s":[221,192,188],"b":[727,629,102,161]},"Viking":{"n":36,"h":68,"e":[90,64,27],"t":[28,76],"g":false,"c":[89,73,86],"s":[222,180,161],"b":[1636,629,119,159]},"Ronin":{"n":32,"h":68,"e":[94,66,25],"t":[26,76],"g":false,"c":[79,60,74],"s":[223,164,122],"b":[0,809,103,157]},"Kunoichi":{"n":34,"h":66,"e":[86,64,24],"t":[34,70],"g":false,"c":[87,51,115],"s":[248,195,183],"b":[831,629,117,160]},"Geisha":{"n":32,"h":65,"e":[86,66,23],"t":[34,72],"g":true,"c":[162,70,96],"s":[246,197,186],"b":[619,629,106,165]},"Druid":{"n":32,"h":62,"e":[109,63,22],"t":[32,70],"g":true,"c":[99,84,64],"s":[234,180,148],"b":[950,629,113,160]},"Steampunk":{"n":32,"h":68,"e":[94,58,27],"t":[22,78],"g":false,"c":[84,54,55],"s":[227,185,140],"b":[1757,629,110,159]},"Robot":{"n":34,"h":66,"e":[99,0,-1],"t":[30,78],"g":false,"c":[88,98,135],"s":[232,184,150],"b":[1065,629,118,160]},"Samurai":{"n":36,"h":68,"e":[88,0,-1],"t":[26,78],"g":false,"c":[98,38,53],"s":[213,174,154],"b":[1869,629,114,159]},"Wizard":{"n":34,"h":66,"e":[100,63,25],"t":[24,76],"g":true,"c":[72,65,101],"s":[229,167,151],"b":[1185,629,123,160]},"Astronaut":{"n":34,"h":66,"e":[75,0,-1],"t":[26,76],"g":false,"c":[133,129,161],"s":[232,184,150],"b":[886,809,91,146]},"Pharaoh":{"n":34,"h":66,"e":[85,66,23],"t":[28,76],"g":true,"c":[119,78,78],"s":[241,189,151],"b":[1310,629,90,160]},"Spartan":{"n":36,"h":72,"e":[86,0,-1],"t":[30,68],"g":false,"c":[106,73,65],"s":[226,195,127],"b":[1402,629,119,160]},"Vampire":{"n":32,"h":68,"e":[106,60,17],"t":[30,72],"g":true,"c":[97,31,44],"s":[232,218,223],"b":[211,809,109,155]},"Cyberpunk":{"n":32,"h":62,"e":[88,69,22],"t":[34,74],"g":false,"c":[84,54,107],"s":[250,202,189],"b":[105,809,104,156]},"Assassin":{"n":34,"h":68,"e":[83,66,22],"t":[24,76],"g":true,"c":[112,65,71],"s":[228,178,163],"b":[322,809,93,155]},"King":{"n":34,"h":70,"e":[4,66,19],"t":[26,76],"g":true,"c":[126,56,57],"s":[225,187,175],"b":[1406,362,124,181]},"Phoenix":{"n":34,"h":58,"e":[118,58,23],"t":[32,70],"g":true,"c":[178,65,46],"s":[243,197,171],"b":[248,629,124,173]},"Void":{"n":34,"h":62,"e":[2,62,-1],"t":[28,74],"g":true,"c":[101,40,176],"s":[232,184,150],"b":[127,629,119,175]},"Necromancer":{"n":34,"h":64,"e":[95,59,27],"t":[24,72],"g":true,"c":[55,57,78],"s":[235,197,187],"b":[1532,362,121,181]},"Paladin":{"n":34,"h":66,"e":[117,66,22],"t":[32,72],"g":false,"c":[106,98,119],"s":[235,185,157],"b":[374,629,121,172]},"Pahlevan":{"n":32,"h":66,"e":[91,61,22],"t":[26,74],"g":false,"c":[126,54,53],"s":[232,188,163],"b":[1892,362,124,178]},"Frost Queen":{"n":34,"h":58,"e":[115,61,27],"t":[36,68],"g":true,"c":[93,110,170],"s":[243,218,215],"b":[1655,362,117,181]},"Demon":{"n":32,"h":64,"e":[118,56,20],"t":[28,74],"g":false,"c":[155,69,66],"s":[211,129,121],"b":[0,629,125,178]},"Angel":{"n":30,"h":60,"e":[92,58,20],"t":[34,72],"g":true,"c":[120,93,108],"s":[249,205,149],"b":[1774,362,116,179]},"Braille":{"n":16,"h":46,"e":[116,60,11],"t":[36,68],"g":true,"c":[84,23,36],"s":[232,183,188],"b":[707,362,141,256]},"Braille Crimson Gown":{"n":15,"h":44,"e":[127,60,9],"t":[40,66],"g":true,"c":[84,20,35],"s":[236,189,190],"b":[1002,362,170,241]},"Braille Duelist":{"n":16,"h":46,"e":[145,65,9],"t":[42,78],"g":false,"c":[65,30,42],"s":[233,189,192],"b":[1707,0,170,265]},"Braille Executive":{"n":17,"h":44,"e":[137,73,9],"t":[52,84],"g":true,"c":[99,53,68],"s":[233,189,193],"b":[850,362,150,253]},"Braille Moon Bride":{"n":15,"h":42,"e":[165,57,10],"t":[40,64],"g":true,"c":[93,38,51],"s":[235,171,173],"b":[0,362,200,265]},"Braille Night Dress":{"n":16,"h":46,"e":[129,64,10],"t":[44,74],"g":false,"c":[72,29,39],"s":[237,197,201],"b":[202,362,148,265]},"Braille Off Duty":{"n":17,"h":50,"e":[88,55,11],"t":[26,68],"g":false,"c":[53,30,43],"s":[239,188,193],"b":[1174,362,119,241]},"Braille Sakura Kimono":{"n":16,"h":44,"e":[151,60,9],"t":[36,66],"g":true,"c":[73,26,37],"s":[234,183,184],"b":[352,362,200,265]},"Braille Streetwear":{"n":19,"h":45,"e":[89,60,13],"t":[34,70],"g":false,"c":[63,36,47],"s":[232,186,185],"b":[1295,362,109,237]},"Braille Wanderer":{"n":16,"h":44,"e":[144,60,10],"t":[38,70],"g":false,"c":[60,27,39],"s":[239,199,201],"b":[554,362,151,265]},"Tenny":{"n":14,"h":40,"e":[144,66,11],"t":[40,74],"g":false,"c":[151,137,135],"s":[249,227,216],"b":[0,0,161,360]},"Tenny Academy":{"n":15,"h":40,"e":[129,62,11],"t":[36,66],"g":false,"c":[152,144,161],"s":[235,209,198],"b":[163,0,174,360]},"Tenny Astral Prince":{"n":15,"h":42,"e":[187,59,11],"t":[32,66],"g":false,"c":[139,124,116],"s":[241,219,198],"b":[339,0,188,360]},"Tenny Battle":{"n":16,"h":42,"e":[124,68,11],"t":[38,76],"g":false,"c":[93,73,86],"s":[244,218,205],"b":[529,0,147,360]},"Tenny Cozy Hoodie":{"n":17,"h":58,"e":[119,0,-1],"t":[14,80],"g":false,"c":[214,216,238],"s":[240,213,207],"b":[678,0,149,360]},"Tenny Frost Fang":{"n":16,"h":44,"e":[163,54,10],"t":[36,64],"g":true,"c":[133,132,167],"s":[246,221,207],"b":[829,0,206,360]},"Tenny Midnight Cloak":{"n":14,"h":40,"e":[3,57,10],"t":[36,70],"g":true,"c":[47,39,76],"s":[245,224,216],"b":[1037,0,172,360]},"Tenny Samurai":{"n":15,"h":35,"e":[146,66,10],"t":[40,76],"g":true,"c":[107,95,109],"s":[243,222,213],"b":[1211,0,169,360]},"Tenny Solar Sovereign":{"n":17,"h":38,"e":[168,56,13],"t":[32,68],"g":true,"c":[174,146,130],"s":[232,204,172],"b":[1382,0,181,360]},"Tenny Summer":{"n":15,"h":42,"e":[120,56,10],"t":[30,72],"g":false,"c":[136,121,131],"s":[246,225,213],"b":[1565,0,140,360]}}')
+RIG_H = 71  # قد کاراکتر در مقیاس ۱ (پیکسل بوم)
+_rig_atlas, _base_cache, _body_cache, _rig_img = [None], {}, {}, {}
+
+for _n in ("Tenny Academy", "Tenny Samurai", "Tenny Summer", "Tenny Battle"):
+    BONUS[_n] = BONUS["Tenny"]  # نبودِ همین‌ها صفحه‌ی ۱۲ را خراب می‌کرد
+HERO_NAMES += ["Tenny Academy", "Tenny Samurai", "Tenny Summer", "Tenny Battle"]
+# اسکین‌هایی که فقط تغییر رنگ بودند تا رسیدن تصویر خودشان کنار گذاشته می‌شوند
+HIDDEN_SKINS = {n: SKINS.pop(n)[0] for n in list(SKINS) if n not in RIG}
+
+
+_rig_ready = os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "skins2.png"))
+
+
+def rig_base(name, height):
+    key = (name, height)
+    if key not in _base_cache:
+        if _rig_atlas[0] is None:
+            _rig_atlas[0] = pygame.image.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), "skins2.png")).convert_alpha()
+        art = _rig_atlas[0].subsurface(pygame.Rect(RIG[name]["b"]))
+        size = (max(1, round(art.get_width() * height / art.get_height())), height)
+        scale = pygame.transform.scale if height > art.get_height() else pygame.transform.smoothscale
+        _base_cache[key] = scale(art, size)
+    return _base_cache[key]
+
+
+def rig_body(name, height, frame, wind, blink):
+    """بدن بدون دست: پاها قدم برمی‌دارند، مو و لباس با باد تکان می‌خورند، چشم پلک می‌زند"""
+    key = (name, height, frame, wind, blink)
+    got = _body_cache.get(key)
+    if got:
+        return got
+    if len(_body_cache) > 700:
+        _body_cache.clear()
+    r, art = RIG[name], rig_base(name, height)
+    w, h = art.get_size()
+    pad = int(h * .22)
+    out = pygame.Surface((w + pad * 2, h + pad), pygame.SRCALPHA)
+    neck, hip = int(h * r["n"] / 100), int(h * r["h"] / 100)
+    tl, tr = int(w * r["t"][0] / 100), int(w * r["t"][1] / 100)
+    cx = (tl + tr) // 2
+    run, jump = frame < 12, frame == 14
+    ph = frame / 12 * math.tau
+    bob = round(-abs(math.sin(ph)) * h * .035) if run else (round(h * .008) if frame == 13 else 0)
+    lean = h * .045 if run or jump else 0
+    ox, oy = pad, pad
+    wt = wind / 8 * math.tau
+
+    def sway(y):
+        k = y / h
+        drag = h * (.05 if run else .08 if jump else 0) * k
+        return math.sin(wt + k * 7) * h * .016 * (.3 + k) - drag
+
+    # پایین‌تنه
+    foot = int(h * .9)
+    if r["g"]:  # دامن و ردا: پارچه موج می‌خورد و پاها زیر آن قدم برمی‌دارند
+        for y in range(hip - 2, foot, 2):
+            out.blit(art, (ox + round(sway(y) * (y - hip) / (h - hip)), oy + y), (0, y, w, 2))
+        dx = round(sway(foot) * .7)
+        for side, rect in ((1, (0, foot - 1, cx, h - foot + 1)), (-1, (cx, foot - 1, w - cx, h - foot + 1))):
+            step = math.sin(ph) * side if run else 0
+            out.blit(art, (ox + rect[0] + dx + round(step * h * .04), oy + rect[1] - round(max(0, step) * h * .045) - (int(h * .05) if jump else 0)), rect)
+    else:  # دو پا از لگن می‌چرخند
+        over0 = max(4, int(h * .09))
+        out.blit(art, (ox + tl, oy + hip - over0 + bob), (tl, hip - over0, max(1, tr - tl), int(h * .1) + over0))  # لگن زیر پاها تا شکاف نماند
+        for x0, x1 in ((0, min(w, tl + int(w * .06))), (max(0, tr - int(w * .06)), w)):  # شنل‌های کنار پا
+            if x1 > x0:
+                for y in range(hip - 2, h, 2):
+                    out.blit(art, (ox + x0 + round(sway(y)), oy + y + bob // 2), (x0, y, x1 - x0, 2))
+        for side, x0, x1 in ((-1, max(0, tl - 2), cx + 1), (1, cx - 1, min(w, tr + 2))):
+            if x1 <= x0:
+                continue
+            leg = art.subsurface(pygame.Rect(x0, hip - over0, x1 - x0, h - hip + over0))
+            ang = math.sin(ph) * 24 * side if run else (16 * side if jump else 0)
+            lift = max(0, math.cos(ph) * side) * h * .055 if run else (h * .05 if jump else 0)
+            rot = pygame.transform.rotate(leg, ang)
+            a = math.radians(ang)
+            half = leg.get_height() / 2
+            center = (ox + (x0 + x1) / 2 + math.sin(a) * half, oy + hip - over0 + math.cos(a) * half - lift)
+            out.blit(rot, rot.get_rect(center=(round(center[0]), round(center[1]))))
+    # بالاتنه: مو، شنل و بال‌ها در دو طرف موج می‌خورند
+    over = max(2, int(w * .05))
+    for x0, x1 in ((0, min(w, tl + over)), (max(0, tr - over), w)):
+        if x1 > x0:
+            for y in range(0, hip + int(h * .04), 2):
+                k = y / h
+                dx = math.sin(wt + k * 11) * h * (.018 if y > neck * .5 else .006) - (h * .03 * min(1, k * 2) if run or jump else 0)
+                out.blit(art, (ox + x0 + round(dx + lean * (1 - y / h)), oy + y + bob), (x0, y, x1 - x0, 2))
+    for y in range(0, hip + int(h * .04), 2):
+        out.blit(art, (ox + tl + round(lean * (1 - y / h)), oy + y + bob), (tl, y, max(1, tr - tl), 2))
+    ex1, ex2, ey = r["e"]
+    if blink and ey >= 0:
+        ew, eh = max(2, int(h * .032)), max(2, int(h * .02))
+        for ex in (ex1, ex2):
+            x, y = ox + w * ex / 100 + lean * (1 - ey / 100), oy + h * ey / 100 + bob
+            pygame.draw.rect(out, r["s"], (round(x - ew / 2), round(y - eh / 2), ew, eh))
+            pygame.draw.line(out, (50, 28, 30), (round(x - ew / 2), round(y + eh / 2 - 1)), (round(x + ew / 2), round(y + eh / 2 - 1)), 1)
+    shoulder_y = oy + neck + h * .07 + bob
+    info = dict(img=out, pad=pad, w=w, h=h, mid=ox + cx + lean * .6,
+                back=(ox + tl + (tr - tl) * .2 + lean * .7, shoulder_y), front=(ox + tl + (tr - tl) * .78 + lean * .7, shoulder_y),
+                top=oy + bob)
+    _body_cache[key] = info
+    return info
+
+
+# ───── دست‌ها و طرز گرفتن هر سلاح ─────
+_hold_kind = {}
+
+
+def hold_kind(gun):
+    if gun not in _hold_kind:
+        g = GUNS[gun]
+        width = gun_image(gun).get_bounding_rect().w
+        base = gun_image("Pistol").get_bounding_rect().w
+        _hold_kind[gun] = "melee" if g[7] == "melee" else "heavy" if g[7] == "boom" else "pistol" if width <= base * 1.25 and g[3] < 4 else "long"
+    return _hold_kind[gun]
+
+
+def draw_arm(sc, shoulder, hand, h, sleeve, skin, bend=1, hand_only=False):
+    """دست دوبخشی (بازو و ساعد) با خط دور"""
+    sx, sy = shoulder
+    hx, hy = hand
+    seg = h * .145
+    dx, dy = hx - sx, hy - sy
+    d = max(1e-3, math.hypot(dx, dy))
+    if d > seg * 2:
+        hx, hy, d = sx + dx / d * seg * 2, sy + dy / d * seg * 2, seg * 2
+        dx, dy = hx - sx, hy - sy
+    off = math.sqrt(max(0, seg * seg - d * d / 4))
+    nx, ny = -dy / d, dx / d
+    if ny < 0:
+        nx, ny = -nx, -ny
+    elbow = (sx + dx / 2 + nx * off * bend, sy + dy / 2 + ny * off * bend)
+    t = max(2, round(h * .058))
+    edge, dark = (24, 16, 30), tuple(int(c * .7) for c in sleeve)
+    if not hand_only:
+        for extra, c1, c2 in ((2, edge, edge), (0, dark, tuple(sleeve))):
+            for a, b, c, wd in ((shoulder, elbow, c1, t + 1), (elbow, (hx, hy), c2, t)):
+                pygame.draw.line(sc, c, a, b, wd + extra)
+                pygame.draw.circle(sc, c, a, (wd + extra) / 2)
+                pygame.draw.circle(sc, c, b, (wd + extra) / 2)
+        pygame.draw.line(sc, tuple(min(255, int(c * 1.3) + 12) for c in sleeve), (elbow[0], elbow[1] - t * .25), (hx, hy - t * .25), max(1, t // 3))
+    pygame.draw.circle(sc, edge, (hx, hy), t * .62 + 1)
+    pygame.draw.circle(sc, tuple(skin), (hx, hy), t * .62)
+
+
+def hold_points(info, gun, a, swing=0.0, kick=0.0):
+    """محل دست اصلی و دست کمکی نسبت به بدن؛ a زاویه‌ی نشانه‌گیری"""
+    h, kind = info["h"], hold_kind(gun)
+    cx, sy = info["mid"], info["front"][1]
+    c, s = math.cos(a), math.sin(a)
+    face = 1 if c >= 0 else -1
+    if kind == "melee":
+        m = a + swing * face
+        main = (info["front"][0] + math.cos(m) * h * .2, sy + h * .15 + math.sin(m) * h * .17)
+        return main, None
+    if kind == "pistol":
+        main = (cx + c * h * .27, sy + h * .06 + s * h * .25)
+        other = (main[0] - c * h * .025, main[1] + h * .025)
+    elif kind == "heavy":
+        main = (cx + c * h * .08, sy + h * .06 + s * h * .1)
+        other = (main[0] + c * h * .2, main[1] + s * h * .2 + h * .045)
+    else:  # تفنگ بلند: یک دست روی ماشه، یک دست زیر لوله
+        main = (cx + c * h * .08, sy + h * .09 + s * h * .1)
+        other = (main[0] + c * h * .2, main[1] + s * h * .2 + h * .015)
+    main = (main[0] - c * kick, main[1] - s * kick)
+    return main, (other[0] - c * kick, other[1] - s * kick)
+
+
+def blit_gun(sc, gun, hand, a, size):
+    src = gun_image(gun, size)
+    gx, gy = (GRIP[0] + 1) * size, (GRIP[1] + 1) * size
+    art = pygame.Surface((int((src.get_width() - gx) * 2), int(gy * 2)), pygame.SRCALPHA)
+    art.blit(src, (art.get_width() / 2 - gx, 0))
+    if math.cos(a) < 0:
+        art = pygame.transform.flip(art, False, True)
+    rot = pygame.transform.rotate(art, -math.degrees(a))
+    sc.blit(rot, rot.get_rect(center=(round(hand[0]), round(hand[1]))))
+
+
+def skin_image(name, frame, face=1, scale=1.0):
+    """کاراکتر کامل با دست و سلاح؛ پاها روی 76*scale"""
+    if name not in RIG or not _rig_ready:
+        return _old_skin_image(name, frame, face, scale)
+    ticks = pygame.time.get_ticks()
+    seed = len(name) * 37
+    wind, blink = (ticks // 130 + seed) % 8, (ticks + seed * 29) % 3100 < 140
+    gun = S["gun"]
+    worn = S["acc"] if name == S["skin"] else {}
+    key = (name, frame, face, scale, gun, wind, blink, tuple(worn.values()))
+    img = _rig_img.get(key)
+    if img is None:
+        if len(_rig_img) > 260:
+            _rig_img.clear()
+        height = max(8, round(RIG_H * scale))
+        info = rig_body(name, height, frame, wind, blink)
+        r, h = RIG[name], info["h"]
+        W_, H_ = max(int(h * 2.1), info["img"].get_width()), int(82 * scale) + 2
+        img = pygame.Surface((W_, H_), pygame.SRCALPHA)
+        left = round(W_ / 2 - info["mid"])
+        top = round(76 * scale) - info["img"].get_height()
+
+        def P(p):
+            return (p[0] + left, p[1] + top)
+        moved = dict(info, mid=info["mid"] + left, front=P(info["front"]), back=P(info["back"]))
+        a = .12 if hold_kind(gun) != "melee" else 0.0
+        main, other = hold_points(moved, gun, a, -.25)
+
+        def acc(slot):
+            if worn.get(slot) in ACCESSORIES:
+                s_ = pygame.Surface((80, 80), pygame.SRCALPHA)
+                draw_accessory(s_, worn[slot], 40, 8, frame)
+                s_ = pygame.transform.scale(s_, (int(80 * scale), int(80 * scale)))
+                img.blit(s_, (moved["mid"] - 40 * scale, top + info["top"] - 6 * scale))
+        acc("back")
+        if other:
+            draw_arm(img, moved["back"], other, h, r["c"], r["s"])
+        else:
+            swing = math.sin(frame / 12 * math.tau) * h * .12 if frame < 12 else 0
+            draw_arm(img, moved["back"], (moved["back"][0] - h * .05 + swing, moved["back"][1] + h * .24), h, r["c"], r["s"])
+        img.blit(info["img"], (left, top))
+        acc("face")
+        acc("head")
+        blit_gun(img, gun, main, a, max(.3, h / 108))
+        draw_arm(img, moved["front"], main, h, r["c"], r["s"])
+        if face < 0:
+            img = pygame.transform.flip(img, True, False)
+        _rig_img[key] = img
+    return img
+
+
+def rig_in_game(app, sc, g, frame, x, y, mouse):
+    """کاراکتر داخل مرحله: دست پشتی و بدن؛ دست جلویی بعد از سلاح کشیده می‌شود"""
+    name, gun = S["skin"], S["gun"]
+    if name not in RIG or not _rig_ready:
+        return None
+    a = math.atan2(mouse[1] - y - 9, mouse[0] - x - 5)
+    face = 1 if math.cos(a) >= 0 else -1
+    ticks = pygame.time.get_ticks()
+    info = rig_body(name, round(RIG_H * 1.15), frame, (ticks // 120) % 8, (ticks + 500) % 3100 < 140)
+    r, h = RIG[name], info["h"]
+    img = info["img"] if face > 0 else pygame.transform.flip(info["img"], True, False)
+    mid = info["mid"] if face > 0 else img.get_width() - info["mid"]
+    left, top = (x + 5) * SS - mid, (y + 18) * SS - img.get_height()
+
+    def P(p):
+        px = p[0] if face > 0 else img.get_width() - p[0]
+        return (px + left, p[1] + top)
+    moved = dict(info, mid=mid + left, front=P(info["front"]), back=P(info["back"]))
+    swing = (5 - g.swing) * .34 if g.swing > 0 else -1.1 + math.sin(app.t / 15) * .12
+    kick = 0 if g.reloading else max(0, g.flash) * SS * .8
+    aim = a + (g.reloading * .42 if g.reloading and hold_kind(gun) != "melee" else 0)
+    main, other = hold_points(moved, gun, aim, swing, kick)
+    bend = 1
+    if other:
+        draw_arm(sc, moved["back"], other, h, r["c"], r["s"], bend)
+    else:
+        step = math.sin(frame / 12 * math.tau) * h * .14 if frame < 12 else 0
+        draw_arm(sc, moved["back"], (moved["back"][0] - face * h * .06 + step * face, moved["back"][1] + h * .24), h, r["c"], r["s"])
+    sc.blit(img, (round(left), round(top)))
+    return dict(grip=(main[0] / SS, main[1] / SS), front=lambda: draw_arm(sc, moved["front"], main, h, r["c"], r["s"], bend))
+
+
+# ───── مردم لومینا: کاراکترهای تازه‌ی مخصوص ان‌پی‌سی ─────
+SKINT = ((255, 219, 186), (238, 190, 150), (206, 150, 108), (158, 104, 72), (112, 74, 54))
+HAIRC = ((44, 30, 34), (110, 66, 40), (168, 104, 48), (232, 188, 92), (196, 72, 48), (150, 150, 162), (232, 232, 240))
+CLOTH = ((196, 66, 72), (64, 112, 186), (76, 146, 92), (214, 148, 56), (132, 84, 160), (44, 138, 146), (168, 112, 80),
+         (222, 112, 146), (92, 96, 120), (232, 220, 196), (120, 160, 60), (60, 66, 98))
+VILLAGER_NAMES = ("Dana", "Omid", "Lila", "Bruno", "Nika", "Farid", "Greta", "Hugo", "Sara", "Milo", "Anahita", "Otto", "Yara", "Kian",
+                  "Petra", "Navid", "Ines", "Barman", "Tala", "Felix", "Roya", "Jonas", "Mina", "Arash", "Clara", "Sam", "Vida",
+                  "Luca", "Parisa", "Noah", "Elsa", "Reza", "Ida", "Kaveh", "Wren", "Bahar")
+_vill_cache = {}
+# نقش‌ها: (جنسیت، مدل مو، لباس، کلاه، وسیله، ریش، سن)
+_ROLE_LOOKS = {"Mira the Guide": ("f", "long", "dress", "none", "map", 0, "adult"), "Captain Rook": ("m", "short", "coat", "cap", "none", 2, "adult"),
+               "Elder Wen": ("m", "bald", "robe", "none", "cane", 3, "old"), "Pip": ("m", "curly", "tunic", "none", "bread", 0, "child"),
+               "Sister Nyra": ("f", "bun", "robe", "scarf", "book", 0, "adult"), "Madame Vivi": ("f", "curly", "dress", "sunhat", "bag", 0, "adult"),
+               "Borin the Smith": ("m", "bald", "apron", "none", "hammer", 3, "adult"), "Luna the Keeper": ("f", "pony", "overall", "none", "bag", 0, "adult"),
+               "Tailor Sen": ("m", "short", "vest", "cap", "glasses", 1, "adult"), "Healer Ama": ("f", "braid", "apron", "scarf", "basket", 0, "adult"),
+               "Old Fisher": ("m", "short", "overall", "straw", "fish", 3, "old"), "Little Sol": ("f", "twin", "dress", "none", "balloon", 0, "child"),
+               "Chef Momo": ("m", "short", "apron", "chef", "bread", 1, "adult"), "Rosa the Florist": ("f", "braid", "apron", "flower", "basket", 0, "adult")}
+
+
+def villager_spec(name):
+    rng = random.Random("v-" + name)
+    look = _ROLE_LOOKS.get(name)
+    if look:
+        sex, hair, outfit, hat, item, beard, age = look
+    else:
+        sex = rng.choice("mf")
+        age = rng.choices(("adult", "child", "old"), (6, 2, 2))[0]
+        hair = rng.choice(("short", "curly", "bald", "spiky", "short") if sex == "m" else ("long", "bun", "pony", "braid", "twin", "curly"))
+        outfit = rng.choice(("tunic", "vest", "coat", "overall", "apron", "robe") if sex == "m" else ("dress", "dress", "tunic", "apron", "coat", "overall"))
+        hat = rng.choice(("none", "none", "none", "straw", "cap", "scarf", "sunhat", "beanie"))
+        item = rng.choice(("none", "none", "basket", "bag", "bread", "book", "glasses", "broom", "fish", "balloon" if age == "child" else "none", "cane" if age == "old" else "none"))
+        beard = rng.choice((0, 0, 1, 2)) if sex == "m" and age != "child" else 0
+    return dict(sex=sex, hair=hair, outfit=outfit, hat=hat, item=item, beard=beard, age=age,
+                skin=rng.choice(SKINT), hairc=rng.choice(HAIRC[5:]) if age == "old" else rng.choice(HAIRC[:5]),
+                c1=rng.choice(CLOTH), c2=rng.choice(CLOTH), pants=rng.choice(((66, 54, 70), (90, 70, 52), (52, 70, 110), (80, 86, 72))))
+
+
+def villager_art(name, frame, blink):
+    """یک آدم عادی پیکسلی؛ frame 0..7 راه رفتن، 8 ایستاده"""
+    key = (name, frame, blink)
+    if key in _vill_cache:
+        return _vill_cache[key]
+    v = villager_spec(name)
+    s = pygame.Surface((56, 76), pygame.SRCALPHA)
+    R = lambda c, x, y, w, h, rad=0: pygame.draw.rect(s, c, (x, y, w, h), border_radius=rad)
+    E = lambda c, x, y, w, h: pygame.draw.ellipse(s, c, (x, y, w, h))
+    skin, hc, c1, c2 = v["skin"], v["hairc"], v["c1"], v["c2"]
+    walk = frame < 8
+    ph = frame / 8 * math.tau
+    sw = math.sin(ph) if walk else 0
+    b = -round(abs(sw) * 2) if walk else 0
+    child = v["age"] == "child"
+    cx, top = 28, (20 if child else 8) + b
+    hip = 56 if child else 50
+    hair = v["hair"]
+    if hair == "long":
+        E(shade(hc, .7), cx - 14, top + 3, 24, 34)
+    if hair in ("pony", "braid"):
+        for i in range(5 if hair == "braid" else 3):
+            E(shade(hc, .8), cx - 17 - (i if hair == "pony" else 0) + round(sw * i * .5), top + 9 + i * 5, 9, 8)
+    for side in (-1, 1):  # پاها
+        step = sw * side
+        lx = cx - 5 + side * 4 + round(step * 5)
+        lift = round(max(0, math.cos(ph) * side) * 3) if walk else 0
+        R(v["pants"], lx, hip + b, 8, 72 - hip - b - lift - 3, 2)
+        R((70, 44, 34), lx, 68 - lift, 11, 6, 3)
+        R((120, 84, 60), lx + 2, 68 - lift, 6, 2)
+    body_top = top + 24
+    bh = hip - body_top + b + 4
+    back_arm = (cx - 10 - round(sw * 5), body_top + 14)
+    pygame.draw.line(s, shade(c1, .7), (cx - 8, body_top + 4), back_arm, 6)
+    pygame.draw.circle(s, shade(skin, .85), back_arm, 3)
+    outfit = v["outfit"]
+    if outfit in ("dress", "robe", "coat"):
+        low = 68 if outfit != "coat" else 61
+        pygame.draw.polygon(s, c1, [(cx - 9, body_top), (cx + 9, body_top), (cx + 14 + round(sw * 2), low), (cx - 14 + round(sw * 2), low)])
+        pygame.draw.polygon(s, shade(c1, .72), [(cx + 3, body_top), (cx + 9, body_top), (cx + 14 + round(sw * 2), low), (cx + 6 + round(sw), low)])
+        R(c2, cx - 13 + round(sw * 2), low - 4, 26, 3)
+    else:
+        R(c1, cx - 10, body_top, 20, bh, 4)
+        R(shade(c1, .72), cx + 4, body_top + 1, 6, bh - 2, 3)
+        R(shade(c1, 1.25), cx - 8, body_top + 3, 3, bh - 8)
+    if outfit == "vest":
+        R((236, 232, 220), cx - 3, body_top, 8, bh - 4), R(c2, cx - 10, body_top, 7, bh, 3), R(c2, cx + 5, body_top, 5, bh, 2)
+    elif outfit == "apron":
+        R((238, 232, 214), cx - 6, body_top + 7, 14, bh + 5, 3), R((200, 190, 170), cx - 3, body_top + 14, 8, 6, 2)
+    elif outfit == "overall":
+        R(c2, cx - 8, body_top + 9, 16, bh - 7, 2), R(c2, cx - 7, body_top, 3, 10), R(c2, cx + 4, body_top, 3, 10)
+        pygame.draw.circle(s, GOLD, (cx - 5, body_top + 11), 2), pygame.draw.circle(s, GOLD, (cx + 5, body_top + 11), 2)
+    elif outfit == "coat":
+        R(shade(c1, .5), cx, body_top + 2, 2, 26)
+        for i in range(3):
+            pygame.draw.circle(s, GOLD, (cx + 4, body_top + 6 + i * 7), 1)
+    R((86, 56, 40), cx - 10, hip + b - 2, 20, 3), R(GOLD, cx + 1, hip + b - 2, 4, 3)
+    # سر
+    E(skin, cx - 11, top + 2, 24, 25)
+    E(shade(skin, .86), cx - 12, top + 14, 6, 8)
+    if hair != "bald":
+        E(hc, cx - 13, top - 2, 27, 16)
+        R(hc, cx - 13, top + 6, 8, 13, 3)
+        for i in range(4):
+            pygame.draw.polygon(s, hc, [(cx - 8 + i * 5, top + 8), (cx - 2 + i * 5, top + 7), (cx - 7 + i * 5, top + 12 + i % 2 * 2)])
+        pygame.draw.arc(s, shade(hc, 1.6), (cx - 9, top, 19, 12), .6, 2.4, 2)
+    if hair == "curly":
+        for i in range(7):
+            E(shade(hc, .9 + (i % 2) * .25), cx - 16 + i * 4, top - 3 + abs(i - 3) * 2, 9, 9)
+    elif hair == "bun":
+        E(hc, cx - 14, top - 7, 13, 12)
+    elif hair == "twin":
+        for dx in (-19, 11):
+            E(hc, cx + dx + round(sw), top + 8, 10, 15), R(c2, cx + dx + 2, top + 8, 6, 3)
+    elif hair == "spiky":
+        for i in range(5):
+            pygame.draw.polygon(s, hc, [(cx - 12 + i * 5, top + 4), (cx - 8 + i * 5, top - 7 + i % 2 * 3), (cx - 4 + i * 5, top + 4)])
+    for ex in (cx + 1, cx + 8):  # چشم‌ها
+        if blink:
+            R((70, 40, 36), ex, top + 16, 4, 1)
+        else:
+            R((250, 250, 255), ex, top + 13, 4, 5), R((40, 30, 50), ex + 2, top + 14, 2, 4), R((255, 255, 255), ex + 2, top + 14, 1, 1)
+        R(shade(hc, .7), ex, top + 11, 4, 1)
+    R((240, 140, 130), cx - 1, top + 19, 3, 2), R((150, 70, 66), cx + 5, top + 21, 4, 1)
+    if v["beard"]:
+        if v["beard"] >= 2:
+            E(hc, cx - 3, top + 20, 16, 9 + (v["beard"] - 2) * 9)
+        R(hc, cx + 1, top + 19, 11, 3, 1)
+    if v["age"] == "old":
+        R(shade(skin, .78), cx + 1, top + 19, 2, 1), R(shade(skin, .78), cx + 11, top + 19, 2, 1)
+    hat = v["hat"]
+    if hat in ("straw", "sunhat"):
+        col = (226, 190, 100) if hat == "straw" else c2
+        E(shade(col, .8), cx - 19, top + 1, 39, 10), E(col, cx - 19, top, 39, 8), E(col, cx - 11, top - 8, 23, 15), R(shade(c1, .9), cx - 11, top, 23, 3)
+    elif hat == "cap":
+        E(c2, cx - 12, top - 4, 25, 14), R(shade(c2, .75), cx - 12, top + 4, 25, 4), R(shade(c2, .75), cx + 8, top + 5, 11, 3, 1)
+    elif hat == "scarf":
+        E(c2, cx - 14, top - 3, 28, 15), pygame.draw.polygon(s, c2, [(cx - 14, top + 6), (cx - 6, top + 6), (cx - 17, top + 24)])
+    elif hat == "beanie":
+        E(c2, cx - 12, top - 5, 26, 17), R(shade(c2, 1.3), cx - 12, top + 5, 26, 4, 2), E((245, 245, 245), cx - 3, top - 9, 8, 8)
+    elif hat == "chef":
+        for dx in (-10, -3, 4):
+            E((250, 250, 250), cx + dx - 2, top - 11, 12, 13)
+        R((240, 240, 240), cx - 10, top - 2, 22, 8, 2)
+    elif hat == "flower":
+        for i in range(6):
+            E(((255, 110, 150), (255, 220, 80), (170, 130, 255))[i % 3], cx - 13 + i * 4, top - 1 + abs(i - 2), 6, 6)
+    # دست جلویی و وسیله
+    item = v["item"]
+    hand = (cx + 9 + round(sw * 5), body_top + 15)
+    if item in ("basket", "bread", "book", "map", "fish"):
+        hand = (cx + 13, body_top + 12)
+    pygame.draw.line(s, shade(c1, 1.1), (cx + 6, body_top + 4), hand, 6)
+    hx, hy = hand
+    if item == "basket":
+        pygame.draw.arc(s, (130, 90, 50), (hx - 7, hy - 4, 14, 14), 0, math.pi, 2), R((180, 128, 70), hx - 8, hy + 3, 16, 10, 3)
+        for i in range(3):
+            E(((220, 70, 70), (250, 200, 60), (100, 180, 80))[i], hx - 7 + i * 5, hy, 6, 6)
+    elif item == "bread":
+        E((188, 122, 56), hx - 6, hy - 3, 17, 9), E((240, 188, 108), hx - 4, hy - 3, 13, 5)
+    elif item == "book":
+        R((150, 52, 62), hx - 4, hy - 7, 11, 14, 1), R((246, 238, 214), hx - 2, hy - 5, 7, 10)
+    elif item == "map":
+        R((240, 220, 170), hx - 4, hy - 7, 15, 12, 1), pygame.draw.lines(s, (180, 80, 60), False, [(hx - 2, hy), (hx + 3, hy - 4), (hx + 9, hy - 1)], 1)
+    elif item == "fish":
+        E((130, 180, 210), hx - 5, hy, 15, 8), pygame.draw.polygon(s, (100, 150, 185), [(hx - 4, hy + 4), (hx - 9, hy), (hx - 9, hy + 8)])
+    elif item == "bag":
+        R(shade(c2, .8), hx - 6, hy + 2, 13, 13, 4), pygame.draw.arc(s, shade(c2, 1.2), (hx - 4, hy - 4, 9, 12), 0, math.pi, 2)
+    elif item == "broom":
+        pygame.draw.line(s, (130, 90, 54), (hx - 2, hy - 18), (hx + 5, 68), 3), pygame.draw.polygon(s, (214, 176, 84), [(hx + 3, 60), (hx + 7, 60), (hx + 13, 74), (hx - 2, 74)])
+    elif item == "cane":
+        pygame.draw.line(s, (110, 76, 48), (hx, hy), (hx + 5, 72), 3), pygame.draw.arc(s, (110, 76, 48), (hx - 6, hy - 5, 9, 10), 0, math.pi, 3)
+    elif item == "hammer":
+        pygame.draw.line(s, (130, 90, 54), (hx, hy + 5), (hx + 6, hy - 9), 3), R((150, 158, 176), hx - 1, hy - 15, 16, 8, 2)
+    elif item == "balloon":
+        pygame.draw.line(s, (90, 90, 110), (hx, hy), (hx + 4 + round(sw * 2), 14), 1), E((240, 84, 104), hx - 4 + round(sw * 2), 0, 17, 20), E((255, 190, 200), hx + round(sw * 2), 4, 5, 6)
+    elif item == "glasses":
+        for ex in (cx, cx + 7):
+            pygame.draw.rect(s, (50, 40, 60), (ex, top + 12, 6, 7), 1)
+    pygame.draw.circle(s, skin, hand, 3)
+    img = outline(s)
+    _vill_cache[key] = img
+    return img
+
+
+def npc_image(look, frame, face=1, scale=.8):
+    """look نام شخص است؛ قاب‌های 0..11 راه رفتن و 12 و 13 ایستاده"""
+    ticks = pygame.time.get_ticks()
+    fr = frame * 2 // 3 % 8 if frame < 12 else 8
+    img = villager_art(look, fr, (ticks + len(look) * 411) % 2900 < 140)
+    return pygame.transform.flip(img, True, False) if face < 0 else img
+
+
+# ان‌پی‌سی‌ها دیگر از اسکین‌ها استفاده نمی‌کنند؛ نام هر شخص ظاهرش را می‌سازد
+NPCS[:] = [(n[0], n[0]) + tuple(n[2:]) for n in NPCS]
+FOLK_LINES = ("Lovely weather in Lumina today.", "The market opens early. Don't be late!", "My cousin swears the tower never ends.",
+              "Fresh bread and warm lamps. Home.", "I saw you clear the road. Thank you!", "Watch the river, it's deeper than it looks.",
+              "The fountain grants wishes. Mostly small ones.", "Stay safe out there, hero.")
+_rng = random.Random(12)
+FOLK = set(VILLAGER_NAMES)
+for _i, _name in enumerate(VILLAGER_NAMES):
+    while True:  # پخش در خیابان‌ها و میدان
+        _x, _y = _rng.randrange(90, 1150), _rng.randrange(150, 800)
+        if not 895 < _x < 1035 and all(math.hypot(_x - n[2], _y - n[3]) > 48 for n in NPCS):
+            break
+    NPCS.append((_name, _name, _x, _y, "talk", FOLK_LINES[_i % len(FOLK_LINES)]))
+
+
+def npc_dress(app, n, x, y, t, face):
+    """پلاک اسم؛ برای رهگذرها فقط وقتی نزدیک باشی"""
+    name, role = n[0], n[4]
+    sc = app.screen
+    if name in FOLK:
+        px, py = app.tpos
+        if math.hypot(n[2] - px, n[3] - py) > 75:
+            return
+    col = ROLE_COL[role]
+    width = app.fonts[14].size(name)[0] / SS + 10
+    D.rect(sc, (20, 14, 40), (x - width / 2, y - 49, width, 11), radius=5)
+    D.rect(sc, col, (x - width / 2, y - 49, width, 11), .7, radius=5)
+    app.text(name, x, y - 43.5, 14, (255, 255, 255))
+
+
 S = load()
+# اسکین‌های کنارگذاشته‌شده: اگر خریده شده بودند هزینه‌شان برمی‌گردد
+_gone = [n for n in S["skins"] if n in HIDDEN_SKINS]
+for _n in _gone:
+    S["skins"].remove(_n)
+    _st = HIDDEN_SKINS[_n]
+    if _st in PRICE:
+        S["coins"] += PRICE[_st]
+    else:
+        S["astral"] += 300 if _st == 5 else 150
+if S["skin"] not in SKINS:
+    S["skin"] = "Hero"
+if _gone:
+    save()
 migrate()
 if S["gun"] not in S["slots"]:
     S["slots"][0] = S["gun"]
