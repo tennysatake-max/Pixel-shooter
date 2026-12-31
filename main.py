@@ -3948,6 +3948,8 @@ class App:
         gun = GUNS[S["gun"]]
         a = math.atan2(mouse[1] - y - 9, mouse[0] - x - 5)
         hx, hy = hold["grip"] if hold else (x + 5 + 4 * g.face, y + 8)
+        if hold and hold.get("angle") is not None and not melee:
+            a = hold["angle"]  # سلاحِ پایین‌گرفته هنگام ایستادن
         if melee:
             swing = (5 - g.swing) * .34 if g.swing > 0 else -1.1 + math.sin(t / 15) * .12
             angles = [a + (swing - i * .35) * g.face for i in (2, 1, 0)] if g.swing > 0 else [a + swing * g.face]
@@ -3965,10 +3967,11 @@ class App:
         for i, ang in enumerate(angles):
             rot = pygame.transform.rotate(art_, -math.degrees(ang))
             rot.set_alpha(255 if i == len(angles) - 1 else 80 + i * 50)
-            sc.blit(rot, rot.get_rect(center=(int(hx * SS), int(hy * SS))))
+            if not hold:
+                sc.blit(rot, rot.get_rect(center=(int(hx * SS), int(hy * SS))))
         if hold:
-            hold["front"]()
-        reach = (src.get_bounding_rect().right - gx) / SS
+            hold["front"](angles)
+        reach = hold["reach"] / SS if hold else (src.get_bounding_rect().right - gx) / SS
         tip = (hx + math.cos(a) * reach, hy + math.sin(a) * reach)
         if gun[0] >= 4:
             for i in range(3):
@@ -7709,8 +7712,8 @@ def town_frame(app):
         elif kind == "me":
             x, y = px - cx, py - cy
             D.ellipse(sc, (70, 100, 70), (x - 11, y - 4, 22, 7))
-            img = skin_image(S["skin"], (t // 4) % 12 if moving else 12 + (t // 40) % 2, app.tface, 1.0)
-            sc.blit(img, (int(x * SS - img.get_width() / 2), int(y * SS - 76)))
+            img = skin_image(S["skin"], (t // 4) % 12 if moving else 12 + (t // 40) % 2, app.tface, 1.6)
+            sc.blit(img, (int(x * SS - img.get_width() / 2), int(y * SS - 76 * 1.6)))
         else:
             img = pet_image(S["pet"], t, app.tface, .7)
             sc.blit(img, img.get_rect(midbottom=(int((app.tpet[0] - cx) * SS), int((app.tpet[1] - cy + math.sin(t / 15) * 3) * SS))))
@@ -8038,6 +8041,8 @@ def play_mode(app):
         return "room" if app.game.room is not None else "play"
     if app.scene == "town" and getattr(app, "dlg", None) is None:
         return "town"
+    if app.scene == "tower" and hasattr(app, "tower") and app.tower.state == "play" and not app.paused:
+        return "tower"
     return None
 
 
@@ -8330,14 +8335,20 @@ def finger_event(app, ev):
             PAD["base"], PAD["joy"] = None, (0.0, 0.0)
         elif f and f["kind"] == "fire":
             PAD["aim"] = None
-        elif f and f["kind"] == "map" and not f["moved"]:  # لمس بدون کشیدن = انتخاب
+        elif f and f["kind"] in ("map", "scroll") and not f["moved"]:  # لمس بدون کشیدن = انتخاب
             PAD["tap"] = f["start"]
             app.click = True
         PAD["held"] = {v["name"] for v in fingers.values() if v.get("name")}
         return
     if ev.type == pygame.FINGERMOTION:
         f = fingers.get(ev.finger_id)
-        if f and f["kind"] == "map":
+        if f and f["kind"] == "scroll":
+            if abs(y - f["start"][1]) > 7:
+                f["moved"] = True
+            if f["moved"]:
+                app.tm_scroll += y - f["last"]
+            f["last"] = y
+        elif f and f["kind"] == "map":
             if math.hypot(x - f["start"][0], y - f["start"][1]) > 6:
                 f["moved"] = True
             if f["moved"] and not app.map_full and app.map_sel is None:
@@ -8346,6 +8357,10 @@ def finger_event(app, ev):
             f["last"] = (x, y)
         elif f:
             finger_move(app, f, x, y)
+        return
+    if ev.type == pygame.FINGERDOWN and app.scene == "tower_menu" and not app.anim:
+        fingers[ev.finger_id] = dict(kind="scroll", start=(x, y), last=y, moved=False)
+        PAD["tap"] = (x, y)
         return
     if ev.type == pygame.FINGERDOWN and app.scene == "map" and getattr(app, "map_cam", None) and not app.anim:
         fingers[ev.finger_id] = dict(kind="map", start=(x, y), last=(x, y), moved=False)
@@ -8383,6 +8398,8 @@ def back_pressed(app):
         app.paused, app.buffer = not app.paused, 0
     elif app.scene == "town" and getattr(app, "dlg", None):
         app.dlg = None
+    elif app.scene == "tower":
+        app.go("tower")
     elif app.scene != "menu":
         app.go(app.back_to())
     release_all()
@@ -8464,7 +8481,7 @@ def is_wide(app):
         return False
     if app.scene == "play":
         return app.game.state != "talk"
-    return app.scene in ("town", "map")
+    return app.scene in ("town", "map", "tower", "tower_menu")
 
 
 def _run_android(self):
@@ -8995,13 +9012,13 @@ def draw_room_new(app, g):
         s = pygame.Surface((80 * SS, int(GROUND) * SS), pygame.SRCALPHA)
         pygame.draw.polygon(s, (190, 160, 255, 20 + int(9 * math.sin(t / 30 + i * 2))), [(34 * SS, 0), (44 * SS, 0), (78 * SS, GROUND * SS), (6 * SS, GROUND * SS)])
         sc.blit(s, (int((x - 40) * SS), 0))
-    for x, h, col in ((74, 34, (90, 220, 255)), (176, 20, (220, 120, 255)), (392, 26, (110, 255, 180)), (458, 46, (255, 130, 190))):
+    for x, h, col in ((74, 34, ROOM_PAL[RP[0]][3]), (176, 20, ROOM_PAL[RP[0]][4]), (392, 26, ROOM_PAL[RP[0]][3]), (458, 46, ROOM_PAL[RP[0]][4])):
         crystal(sc, o + x, GROUND, h, col, t)
     for x in (132, 400):  # مشعل آبی
         x += o
         D.rect(sc, (60, 48, 80), (x - 3, 112, 6, 22), radius=1), D.rect(sc, (220, 176, 70), (x - 6, 108, 12, 5), radius=2)
-        glow(sc, (90, 170, 255), x, 98, 34, 100)
-        for i, c in enumerate(((70, 110, 255), (90, 200, 255), (210, 250, 255))):
+        glow(sc, ROOM_PAL[RP[0]][4], x, 98, 34, 100)
+        for i, c in enumerate((shade(ROOM_PAL[RP[0]][4], .8), ROOM_PAL[RP[0]][4], (255, 250, 235))):
             D.ellipse(sc, c, (x - 7 + i * 2 + math.sin(t / 5 + i + x) * 1.5, 88 + i * 5 - math.sin(t / 7 + x) * 2, 14 - i * 4, 22 - i * 6))
         for i in range(5):
             k = (t + i * 13) % 50
@@ -10459,6 +10476,2121 @@ def npc_dress(app, n, x, y, t, face):
     D.rect(sc, (20, 14, 40), (x - width / 2, y - 49, width, 11), radius=5)
     D.rect(sc, col, (x - width / 2, y - 49, width, 11), .7, radius=5)
     app.text(name, x, y - 43.5, 14, (255, 255, 255))
+
+
+# ═════════════════ آپدیت ۸: تصویر اصلی اسکین‌ها (بدون برش) و مردم زیباتر ═════════════════
+ART = json.loads('{"Hero":{"e":[63,76,30],"s":[248,187,161],"m":[90.6,71.2],"hb":[69.5,4.1,0.34,30.0,37],"b":[417,809,120,148]},"Archer":{"e":[50,60,26],"s":[247,191,168],"m":[54.6,61.1],"hb":[55.0,0.0,0.338,26.0,38],"b":[1618,809,136,136]},"Soldier":{"e":[38,54,25],"s":[242,175,152],"m":[62.4,58.4],"hb":[46.0,0.7,0.326,25.0,35],"b":[1513,809,103,138]},"Detective":{"e":[42,56,24],"s":[236,181,158],"m":[89.6,70.8],"hb":[49.0,1.4,0.236,24.0,32],"b":[979,809,89,144]},"Monk":{"e":[46,60,18],"s":[246,183,151],"m":[88.5,66.0],"hb":[53.0,0.0,0.272,18.0,30],"b":[1756,809,85,136]},"Forest":{"e":[52,64,24],"s":[242,183,157],"m":[76.0,59.4],"hb":[58.0,2.0,0.34,24.0,32],"b":[771,809,113,147]},"Miner":{"e":[44,56,24],"s":[232,177,151],"m":[70.7,65.2],"hb":[50.0,1.4,0.333,24.0,32],"b":[1070,809,124,144]},"Cowboy":{"e":[42,56,24],"s":[234,176,160],"m":[77.7,69.6],"hb":[49.0,0.0,0.34,24.0,34],"b":[539,809,106,148]},"Gladiator":{"e":[0,0,-1],"s":[226,200,126],"m":[83.5,68.4],"hb":[51.5,0.0,0.318,23.1,34],"b":[647,809,122,148]},"Hacker":{"e":[60,68,-1],"s":[228,190,151],"m":[91.7,71.2],"hb":[54.0,0.0,0.15,23.1,34],"b":[1196,809,111,144]},"Diver":{"e":[0,0,-1],"s":[207,166,114],"m":[87.2,66.4],"hb":[51.0,0.0,0.303,23.1,34],"b":[1843,809,79,132]},"Firefighter":{"e":[55,67,27],"s":[232,178,164],"m":[87.8,66.4],"hb":[61.0,2.9,0.34,27.0,34],"b":[1428,809,83,140]},"Santa":{"e":[62,72,22],"s":[226,188,174],"m":[89.7,55.2],"hb":[67.0,0.0,0.34,22.0,42],"b":[1309,809,117,144]},"Ninja":{"e":[53,68,19],"s":[236,175,155],"m":[85.1,64.8],"hb":[60.5,0.0,0.289,19.0,32],"b":[1523,629,111,159]},"Pirate":{"e":[48,60,21],"s":[230,178,162],"m":[81.8,64.8],"hb":[54.0,0.0,0.34,21.0,32],"b":[497,629,120,165]},"Knight":{"e":[0,0,-1],"s":[217,189,184],"m":[90.5,67.2],"hb":[55.0,0.0,0.261,24.5,36],"b":[727,629,102,161]},"Viking":{"e":[52,64,27],"s":[222,179,161],"m":[88.2,64.4],"hb":[58.0,5.7,0.327,27.0,36],"b":[1636,629,119,159]},"Ronin":{"e":[56,66,25],"s":[218,159,120],"m":[86.6,65.6],"hb":[61.0,2.5,0.34,25.0,32],"b":[0,809,103,157]},"Kunoichi":{"e":[52,64,24],"s":[248,195,183],"m":[79.7,71.6],"hb":[58.0,2.5,0.34,24.0,34],"b":[831,629,117,160]},"Geisha":{"e":[55,66,23],"s":[246,197,187],"m":[88.8,72.8],"hb":[60.5,0.6,0.333,23.0,32],"b":[619,629,106,165]},"Druid":{"e":[50,63,22],"s":[234,179,149],"m":[76.1,67.6],"hb":[56.5,7.5,0.34,22.0,32],"b":[950,629,113,160]},"Steampunk":{"e":[46,58,27],"s":[223,181,138],"m":[75.6,67.2],"hb":[52.0,4.4,0.289,27.0,32],"b":[1757,629,110,159]},"Robot":{"e":[0,0,-1],"s":[232,184,150],"m":[88.6,68.4],"hb":[54.0,3.8,0.263,23.1,34],"b":[1065,629,118,160]},"Samurai":{"e":[0,0,-1],"s":[211,171,155],"m":[86.6,68.4],"hb":[52.0,2.5,0.283,24.5,36],"b":[1869,629,114,159]},"Wizard":{"e":[53,63,25],"s":[230,167,153],"m":[85.9,55.2],"hb":[58.0,1.2,0.34,25.0,34],"b":[1185,629,123,160]},"Astronaut":{"e":[0,0,-1],"s":[232,184,150],"m":[87.7,65.6],"hb":[51.0,0.0,0.34,23.1,34],"b":[886,809,91,146]},"Pharaoh":{"e":[54,66,23],"s":[238,185,148],"m":[90.0,67.2],"hb":[60.0,0.0,0.306,23.0,34],"b":[1310,629,90,160]},"Spartan":{"e":[0,0,-1],"s":[216,182,120],"m":[81.1,71.2],"hb":[49.0,0.0,0.231,24.5,36],"b":[1402,629,119,160]},"Vampire":{"e":[50,60,17],"s":[232,219,223],"m":[82.9,64.7],"hb":[55.0,0.0,0.284,17.0,32],"b":[211,809,109,155]},"Cyberpunk":{"e":[58,69,22],"s":[250,202,189],"m":[88.0,67.6],"hb":[63.5,0.6,0.34,22.0,32],"b":[105,809,104,156]},"Assassin":{"e":[55,66,22],"s":[228,178,162],"m":[90.0,67.5],"hb":[60.5,0.0,0.29,22.0,34],"b":[322,809,93,155]},"King":{"e":[55,66,19],"s":[228,192,178],"m":[74.9,58.4],"hb":[60.5,0.0,0.249,19.0,34],"b":[1406,362,124,181]},"Phoenix":{"e":[49,58,23],"s":[243,197,171],"m":[75.4,62.4],"hb":[53.5,7.5,0.225,23.0,34],"b":[248,629,124,173]},"Void":{"e":[53,62,-1],"s":[232,184,150],"m":[71.8,54.4],"hb":[51.0,2.3,0.34,23.1,34],"b":[127,629,119,175]},"Necromancer":{"e":[49,59,27],"s":[235,197,187],"m":[79.0,72.4],"hb":[54.0,15.5,0.271,27.0,34],"b":[1532,362,121,181]},"Paladin":{"e":[53,66,22],"s":[233,181,157],"m":[81.7,67.6],"hb":[59.5,1.2,0.302,22.0,34],"b":[374,629,121,172]},"Pahlevan":{"e":[49,61,22],"s":[231,184,161],"m":[75.9,64.4],"hb":[55.0,0.6,0.253,22.0,32],"b":[1892,362,124,178]},"Frost Queen":{"e":[53,61,27],"s":[243,218,215],"m":[80.7,64.4],"hb":[57.0,2.8,0.204,27.0,34],"b":[1655,362,117,181]},"Demon":{"e":[48,56,20],"s":[211,129,121],"m":[75.4,64.4],"hb":[52.0,8.4,0.219,20.0,32],"b":[0,629,125,178]},"Angel":{"e":[47,58,20],"s":[248,201,148],"m":[83.3,63.6],"hb":[52.5,0.0,0.15,20.0,30],"b":[1774,362,116,179]},"Braille":{"e":[50,60,11],"s":[232,183,188],"m":[73.7,41.6],"hb":[55.0,0.0,0.17,11.0,16],"b":[707,362,141,256]},"Braille Crimson Gown":{"e":[52,60,9],"s":[236,189,190],"m":[71.6,46.0],"hb":[56.0,0.0,0.17,9.0,15],"b":[1002,362,170,241]},"Braille Duelist":{"e":[57,65,9],"s":[233,189,192],"m":[83.8,46.4],"hb":[61.0,0.0,0.17,9.0,16],"b":[1707,0,170,265]},"Braille Executive":{"e":[64,73,9],"s":[233,189,193],"m":[89.2,50.4],"hb":[68.5,0.0,0.17,9.0,17],"b":[850,362,150,253]},"Braille Moon Bride":{"e":[49,57,10],"s":[235,171,173],"m":[74.5,47.6],"hb":[53.0,0.0,0.158,10.0,15],"b":[0,362,200,265]},"Braille Night Dress":{"e":[54,64,10],"s":[237,197,201],"m":[86.3,46.4],"hb":[59.0,0.0,0.17,10.0,16],"b":[202,362,148,265]},"Braille Off Duty":{"e":[44,55,11],"s":[239,188,193],"m":[76.4,46.4],"hb":[49.5,0.0,0.17,11.0,17],"b":[1174,362,119,241]},"Braille Sakura Kimono":{"e":[51,60,9],"s":[234,183,184],"m":[76.6,49.2],"hb":[55.5,0.0,0.158,9.0,16],"b":[352,362,200,265]},"Braille Streetwear":{"e":[50,60,13],"s":[232,186,185],"m":[76.3,52.4],"hb":[55.0,2.1,0.17,13.0,19],"b":[1295,362,109,237]},"Braille Wanderer":{"e":[51,60,10],"s":[239,199,201],"m":[85.9,51.2],"hb":[55.5,0.0,0.17,10.0,16],"b":[554,362,151,265]},"Tenny":{"e":[56,66,11],"s":[249,227,216],"m":[90.0,66.0],"hb":[61.0,1.1,0.156,11.0,14],"b":[0,0,161,360]},"Tenny Academy":{"e":[53,62,11],"s":[235,209,198],"m":[8.3,53.6],"hb":[57.5,0.6,0.15,11.0,15],"b":[163,0,174,360]},"Tenny Astral Prince":{"e":[48,59,11],"s":[241,219,198],"m":[83.8,54.0],"hb":[53.5,0.6,0.167,11.0,15],"b":[339,0,188,360]},"Tenny Battle":{"e":[57,68,11],"s":[243,218,205],"m":[90.2,47.6],"hb":[62.5,0.0,0.15,11.0,16],"b":[529,0,147,360]},"Tenny Cozy Hoodie":{"e":[0,0,-1],"s":[240,213,207],"m":[74.8,43.6],"hb":[47.0,0.0,0.169,11.6,17],"b":[678,0,149,360]},"Tenny Frost Fang":{"e":[44,54,10],"s":[246,220,206],"m":[83.2,48.4],"hb":[49.0,0.0,0.15,10.0,16],"b":[829,0,206,360]},"Tenny Midnight Cloak":{"e":[46,57,10],"s":[244,224,215],"m":[24.4,39.2],"hb":[51.5,0.3,0.158,10.0,14],"b":[1037,0,172,360]},"Tenny Samurai":{"e":[55,66,10],"s":[243,222,211],"m":[91.5,55.2],"hb":[60.5,0.0,0.15,10.0,15],"b":[1211,0,169,360]},"Tenny Solar Sovereign":{"e":[46,56,13],"s":[229,200,167],"m":[83.2,50.0],"hb":[51.0,1.1,0.158,13.0,17],"b":[1382,0,181,360]},"Tenny Summer":{"e":[45,56,10],"s":[246,225,213],"m":[84.5,30.0],"hb":[50.5,0.0,0.156,10.0,15],"b":[1565,0,140,360]}}')
+_art_atlas, _art_cache, _art_img = [None], {}, {}
+_art_ready = os.path.exists(os.path.join(os.path.dirname(os.path.abspath(__file__)), "skins3.png"))
+
+
+def art_base(name, height):
+    key = (name, height)
+    if key not in _art_cache:
+        if _art_atlas[0] is None:
+            _art_atlas[0] = pygame.image.load(os.path.join(os.path.dirname(os.path.abspath(__file__)), "skins3.png")).convert_alpha()
+        src = _art_atlas[0].subsurface(pygame.Rect(ART[name]["b"]))
+        size = (max(1, round(src.get_width() * height / src.get_height())), height)
+        _art_cache[key] = (pygame.transform.scale if height > src.get_height() else pygame.transform.smoothscale)(src, size)
+    return _art_cache[key]
+
+
+def art_pose(name, height, frame, blink):
+    """کل تصویر یک‌تکه حرکت می‌کند: هیچ برشی، دست مصنوعی یا موج‌خوردنی در کار نیست.
+    خروجی: تصویر و محل دست اسکین در آن"""
+    key = ("pose", name, height, frame, blink)
+    if key in _art_cache:
+        return _art_cache[key]
+    base = art_base(name, height)
+    w, h = base.get_size()
+    info = ART[name]
+    img = base
+    ex1, ex2, ey = info["e"]
+    if blink and ey >= 0:
+        img = base.copy()
+        ew, eh = max(2, int(h * .03)), max(2, int(h * .018))
+        for ex in (ex1, ex2):
+            x, y = w * ex / 100, h * ey / 100
+            pygame.draw.rect(img, info["s"], (round(x - ew / 2), round(y - eh / 2), ew, eh))
+            pygame.draw.line(img, (60, 34, 36), (round(x - ew / 2), round(y + eh / 2 - 1)), (round(x + ew / 2), round(y + eh / 2 - 1)))
+    hx, hy = w * info["m"][0] / 100, h * info["m"][1] / 100
+    lean, bob = 0.0, 0
+    if frame < 12:  # دویدن: فقط یک خم و جهش ملایمِ کل بدن
+        lean, bob = 3.5, -round(abs(math.sin(frame / 12 * math.tau)) * h * .035)
+    elif frame == 14:
+        lean = 6
+    canvas = pygame.Surface((w + int(h * .16), h + int(h * .1)), pygame.SRCALPHA)
+    ox, oy = (canvas.get_width() - w) // 2, canvas.get_height() - h
+    canvas.blit(img, (ox, oy))
+    if lean:  # چرخش حول کف پا
+        rot = pygame.transform.rotate(canvas, -lean)
+        pivot = pygame.math.Vector2(0, canvas.get_height() / 2)
+        rect = rot.get_rect(center=(canvas.get_width() / 2, canvas.get_height()) - pivot.rotate(lean))
+        out = pygame.Surface(canvas.get_size(), pygame.SRCALPHA)
+        out.blit(rot, rect)
+        hand = pygame.math.Vector2(ox + hx - canvas.get_width() / 2, oy + hy - canvas.get_height()).rotate(lean)
+        hand = (hand.x + canvas.get_width() / 2, hand.y + canvas.get_height() + bob)
+    else:
+        out, hand = canvas, (ox + hx, oy + hy + bob)
+    if bob:
+        moved = pygame.Surface(canvas.get_size(), pygame.SRCALPHA)
+        moved.blit(out, (0, bob))
+        out = moved
+    _art_cache[key] = (out, hand)
+    return out, hand
+
+
+def _rest_angle(gun):
+    return -.55 if hold_kind(gun) == "melee" else .08
+
+
+_skin_image7 = skin_image
+
+
+def skin_image(name, frame, face=1, scale=1.0):
+    if name not in SKIN_DATA:  # مردم شهر
+        img = villager_art(name, 8, False)
+        h = int(82 * scale) + 2
+        img = pygame.transform.smoothscale(img, (int(img.get_width() * h / img.get_height()), h))
+        return pygame.transform.flip(img, True, False) if face < 0 else img
+    if name not in ART or not _art_ready:
+        return _old_skin_image(name, frame, face, scale)
+    ticks = pygame.time.get_ticks()
+    blink = (ticks + len(name) * 1073) % 3100 < 130
+    gun = S["gun"]
+    worn = S["acc"] if name == S["skin"] else {}
+    key = (name, frame, face, scale, gun, blink, tuple(worn.values()), ticks // 130 % 8 if worn else 0)
+    img = _art_img.get(key)
+    if img is None:
+        if len(_art_img) > 300:
+            _art_img.clear()
+        height = max(8, round(61 * scale))
+        body, hand = dressed_pose(name, height, frame, blink)
+        W_ = max(int(height * 1.9), body.get_width())
+        img = pygame.Surface((W_, int(82 * scale) + 2), pygame.SRCALPHA)
+        left, top = (W_ - body.get_width()) // 2, round(76 * scale) - body.get_height()
+
+        img.blit(body, (left, top))
+        blit_gun(img, gun, (left + hand[0], top + hand[1]), _rest_angle(gun), max(.3, height / 135))
+        if face < 0:
+            img = pygame.transform.flip(img, True, False)
+        _art_img[key] = img
+    return img
+
+
+def rig_in_game(app, sc, g, frame, x, y, mouse):
+    """اسکین اصلی داخل مرحله؛ سلاح از دست خود کاراکتر می‌چرخد"""
+    name = S["skin"]
+    if name not in ART or not _art_ready:
+        img = _old_skin_image(name, frame, g.face, 1.05)
+        sc.blit(img, (int((x + 5) * SS - img.get_width() / 2), int((y + 18) * SS - 76 * 1.05)))
+        return None
+    a = math.atan2(mouse[1] - y - 9, mouse[0] - x - 5)
+    face = 1 if math.cos(a) >= 0 else -1
+    body, hand = dressed_pose(name, round(64 * 1.15), frame, (pygame.time.get_ticks() + 500) % 3100 < 130)
+    img = body if face > 0 else pygame.transform.flip(body, True, False)
+    hx = hand[0] if face > 0 else body.get_width() - hand[0]
+    left, top = (x + 5) * SS - img.get_width() / 2, (y + 18) * SS - img.get_height()
+    sc.blit(img, (round(left), round(top)))
+    return dict(grip=((left + hx) / SS, (top + hand[1]) / SS), front=lambda: None)
+
+
+_hero8 = App.hero
+
+
+def _hero_any(self, x, y, name, scale=1.0, walk=None, face=1):
+    if name in SKIN_DATA:
+        return _hero8(self, x, y, name, scale, walk, face)
+    img = skin_image(name, 12, face, scale)
+    self.screen.blit(img, img.get_rect(midbottom=(int(x * SS), int(y * SS) + 4)))
+
+
+App.hero = _hero_any
+
+
+# ───── مردم لومینا، نسخه‌ی زیباتر: نقاشی چهار برابر و کوچک‌سازی نرم ─────
+EYE_COL = ((86, 140, 220), (122, 86, 60), (80, 160, 110), (150, 100, 190), (190, 130, 60))
+_vill_cache.clear()
+
+
+def villager_art(name, frame, blink):
+    """frame 0..7 راه رفتن، 8 ایستاده"""
+    key = (name, frame, blink)
+    if key in _vill_cache:
+        return _vill_cache[key]
+    v = villager_spec(name)
+    K = 4
+    s = pygame.Surface((64 * K, 88 * K), pygame.SRCALPHA)
+
+    def E(c, x, y, w, h):
+        pygame.draw.ellipse(s, c, (x * K, y * K, w * K, h * K))
+
+    def R(c, x, y, w, h, r=0):
+        pygame.draw.rect(s, c, (x * K, y * K, w * K, h * K), border_radius=int(r * K))
+
+    def P(c, *pts):
+        pygame.draw.polygon(s, c, [(x * K, y * K) for x, y in pts])
+
+    def L(c, a, b, w):
+        pygame.draw.line(s, c, (a[0] * K, a[1] * K), (b[0] * K, b[1] * K), int(w * K))
+        for p in (a, b):
+            pygame.draw.circle(s, c, (p[0] * K, p[1] * K), w * K / 2)
+
+    def lit(c, k):
+        return shade(c, k)
+    rng = random.Random("e-" + name)
+    eye = rng.choice(EYE_COL)
+    skin, hc, c1, c2 = v["skin"], v["hairc"], v["c1"], v["c2"]
+    c1, c2 = mix(c1, (255, 244, 236), .12), mix(c2, (255, 244, 236), .12)  # رنگ‌های ملایم‌تر
+    walk = frame < 8
+    ph = frame / 8 * math.tau
+    sw = math.sin(ph) if walk else 0
+    b = -abs(sw) * 1.5 if walk else 0
+    child, female = v["age"] == "child", v["sex"] == "f"
+    cx, top = 32, (21 if child else 15) + b
+    body = top + 34
+    hip = body + (12 if child else 17)
+    ground = 85
+    hair = v["hair"]
+    # موهای پشت
+    if hair in ("long", "braid", "pony"):
+        if hair == "long":
+            P(lit(hc, .72), (cx - 17, top + 14), (cx + 17, top + 14), (cx + 19, top + 48), (cx + 9, top + 53), (cx - 9, top + 53), (cx - 19, top + 48))
+            E(lit(hc, .72), cx - 19, top + 36, 14, 18), E(lit(hc, .72), cx + 5, top + 36, 14, 18)
+        else:
+            for i in range(6 if hair == "braid" else 5):
+                size = 12 - i * (1.2 if hair == "braid" else .9)
+                E(lit(hc, .8 + (i % 2) * .15), cx - 19 - (i * 1.4 if hair == "pony" else 0) + sw * i * .4 - size / 2 + 3, top + 16 + i * 6, size, size)
+            E(c2, cx - 21, top + 13, 8, 8)
+    # پاها و کفش
+    for side in (-1, 1):
+        step = sw * side
+        lift = max(0, math.cos(ph) * side) * 3.5 if walk else 0
+        foot = (cx + side * 5 + step * 5, ground - 4 - lift)
+        L(lit(v["pants"], .9 if side < 0 else 1.1), (cx + side * 4.5, hip - 1), foot, 7)
+        E((74, 46, 40), foot[0] - 5, foot[1] - 2.5, 12, 7.5)
+        E((140, 96, 70), foot[0] - 2, foot[1] - 1.5, 6, 2.5)
+    # دست پشتی
+    hand_b = (cx - 14 - sw * 5, body + 13)
+    L(lit(c1, .72), (cx - 8, body + 4), hand_b, 6.5)
+    E(lit(skin, .88), hand_b[0] - 3, hand_b[1] - 2, 6.5, 6.5)
+    outfit = v["outfit"]
+    flare = sw * 1.5
+    if outfit in ("dress", "robe", "coat") or (female and outfit == "tunic"):
+        low = {"coat": hip + 7, "tunic": hip + 5}.get(outfit, ground - 7)
+        pts = [(cx - 8, body), (cx + 8, body), (cx + 11, body + 11), (cx + 15 + flare, low), (cx + 7 + flare, low + 2),
+               (cx + flare, low), (cx - 7 + flare, low + 2), (cx - 15 + flare, low), (cx - 11, body + 11)]
+        P(c1, *pts)
+        P(lit(c1, .76), (cx + 4, body + 2), (cx + 8, body), (cx + 11, body + 11), (cx + 15 + flare, low), (cx + 7 + flare, low + 2))
+        P(lit(c1, 1.16), (cx - 7, body + 3), (cx - 3, body + 3), (cx - 7 + flare, low - 2), (cx - 12 + flare, low - 2))
+        L(c2, (cx - 13 + flare, low - 2.5), (cx + 13 + flare, low - 2.5), 2)
+        E(c1, cx - 10, body - 2, 20, 13)
+    else:
+        R(c1, cx - 11, body - 1, 22, hip - body + 4, 8)
+        R(lit(c1, .76), cx + 4, body + 2, 7, hip - body - 1, 5)
+        R(lit(c1, 1.18), cx - 8, body + 3, 3.5, hip - body - 7, 2)
+    if outfit == "vest":
+        P((244, 240, 230), (cx - 5, body), (cx + 6, body), (cx + 3, hip - 2), (cx - 2, hip - 2))
+        R(c2, cx - 11, body + 1, 7.5, hip - body, 4), R(c2, cx + 4.5, body + 1, 6.5, hip - body, 4)
+    elif outfit == "apron":
+        R((248, 242, 226), cx - 7, body + 8, 15, hip - body + 5, 5), R((214, 204, 184), cx - 4, hip - 3, 9, 6, 2.5)
+        L((248, 242, 226), (cx - 6, body + 9), (cx - 3, body), 1.6), L((248, 242, 226), (cx + 7, body + 9), (cx + 4, body), 1.6)
+    elif outfit == "overall":
+        R(c2, cx - 9, body + 8, 18, hip - body - 4, 4), R(c2, cx - 8, body, 3, 11, 1), R(c2, cx + 5, body, 3, 11, 1)
+        E(GOLD, cx - 7, body + 9, 4, 4), E(GOLD, cx + 3, body + 9, 4, 4)
+    elif outfit == "coat":
+        P((246, 242, 232), (cx - 3, body), (cx + 6, body), (cx + 1.5, body + 9))
+        for i in range(3):
+            E(GOLD, cx + 1, body + 11 + i * 6, 3, 3)
+    if outfit in ("dress", "robe", "apron", "tunic", "coat"):
+        R((112, 74, 50), cx - 10.5, hip - 6, 21, 3.2, 1.5), R(GOLD, cx, hip - 6.5, 4.5, 4.2, 1)
+    E((250, 246, 236), cx - 7, body - 3, 7, 7), E((250, 246, 236), cx + 1, body - 3, 7, 7)  # یقه
+    # سر
+    E(lit(skin, .86), cx - 17, top + 19, 7, 9)
+    E(skin, cx - 15, top + 3, 31, 32)
+    E(lit(skin, .9), cx - 15.5, top + 21, 5, 6)
+    # چشم‌ها، ابرو، گونه و دهان
+    for ex, ew in ((cx - 6, 8.5), (cx + 6.5, 8)):
+        if blink:
+            pygame.draw.arc(s, (70, 40, 40), (ex * K, (top + 18) * K, ew * K, 7 * K), math.pi * 1.1, math.pi * 1.9, int(1.5 * K))
+        else:
+            E((255, 255, 255), ex, top + 16, ew, 11.5)
+            E(lit(eye, .55), ex + 1.6, top + 17, ew - 2.4, 10.5)
+            E(eye, ex + 2.2, top + 21, ew - 3.6, 6)
+            E((34, 24, 40), ex + 3, top + 19.5, ew - 5, 5.5)
+            E((255, 255, 255), ex + 2.2, top + 18, 3, 3.4), E((255, 255, 255), ex + ew - 3, top + 23.5, 1.8, 1.8)
+            L((52, 32, 40), (ex, top + 17.5), (ex + ew * .5, top + 15.5), 1.7), L((52, 32, 40), (ex + ew * .5, top + 15.5), (ex + ew, top + 17), 1.7)
+            if female:
+                L((52, 32, 40), (ex + ew, top + 17), (ex + ew + 2, top + 15), 1.2)
+        L(lit(hc, .7), (ex + 1, top + 13), (ex + ew - 1, top + 12.4), 1.3)
+    E((245, 148, 140), cx - 11, top + 26, 6, 3.6), E((245, 148, 140), cx + 12, top + 26, 4.5, 3.6)
+    pygame.draw.arc(s, (150, 66, 66), ((cx + 1) * K, (top + 25) * K, 7 * K, 6 * K), math.pi * 1.15, math.pi * 1.85, int(1.4 * K))
+    if v["beard"]:
+        if v["beard"] >= 2:
+            E(hc, cx - 10, top + 28, 27, 9 + (v["beard"] - 2) * 9)
+            E(lit(hc, 1.18), cx - 5, top + 30, 9, 4)
+        E(hc, cx - 3, top + 26, 9, 4.5), E(hc, cx + 4, top + 26, 9, 4.5)
+    if v["age"] == "old":
+        for ex in (cx - 9, cx + 15):
+            L(lit(skin, .76), (ex, top + 24), (ex + 2, top + 25), .8)
+    # موهای جلو
+    if hair != "bald":
+        E(hc, cx - 18, top - 3, 37, 21)
+        R(hc, cx - 18, top + 7, 7.5, 17 if female else 12, 4)
+        for i, (dx, drop) in enumerate(((-13, 16), (-6, 13), (1, 14.5), (8, 12), (13, 15))):
+            P(hc, (cx + dx - 5, top + 5), (cx + dx + 6, top + 5), (cx + dx + (2 if i < 3 else -1), top + drop))
+        pygame.draw.arc(s, lit(hc, 1.55), ((cx - 12) * K, (top) * K, 26 * K, 15 * K), .45, 2.5, int(2.4 * K))
+        if female and hair in ("long", "braid", "bun"):
+            E(hc, cx - 19, top + 14, 7, 20)
+    else:
+        E(lit(skin, 1.15), cx - 4, top + 6, 10, 5)
+        E(hc, cx - 17, top + 16, 6, 10)
+    if hair == "curly":
+        for i in range(9):
+            a = math.pi + i / 8 * math.pi
+            E(lit(hc, .92 + (i % 2) * .2), cx + math.cos(a) * 16 - 5, top + 9 + math.sin(a) * 11 - 5, 12, 12)
+    elif hair == "bun":
+        E(hc, cx - 17, top - 10, 17, 16), E(lit(hc, 1.35), cx - 12, top - 7, 7, 4), E(c2, cx - 13, top + 2, 9, 4.5)
+    elif hair == "twin":
+        for dx in (-24, 14):
+            E(hc, cx + dx + sw, top + 9, 12, 21), E(lit(hc, 1.3), cx + dx + 3 + sw, top + 14, 4, 8), E(c2, cx + dx + 3, top + 8, 8, 6)
+    elif hair == "spiky":
+        for i in range(6):
+            P(hc, (cx - 17 + i * 6, top + 6), (cx - 11 + i * 6 + 2, top - 9 + (i % 2) * 4), (cx - 7 + i * 6, top + 6))
+    hat = v["hat"]
+    if hat in ("straw", "sunhat"):
+        col = (238, 202, 112) if hat == "straw" else c2
+        E(lit(col, .78), cx - 25, top + 2, 51, 13), E(col, cx - 25, top, 51, 11.5)
+        E(col, cx - 14, top - 11, 29, 20), E(lit(col, 1.2), cx - 9, top - 8, 11, 6)
+        R(lit(c1, .85), cx - 14, top - 1, 29, 4, 2)
+    elif hat == "cap":
+        E(c2, cx - 17, top - 6, 35, 19), R(lit(c2, .75), cx - 17, top + 5, 35, 5, 2.5), E(lit(c2, .7), cx + 8, top + 5, 18, 6), E(lit(c2, 1.3), cx - 9, top - 3, 10, 5)
+    elif hat == "scarf":
+        E(c2, cx - 19, top - 5, 39, 20), P(c2, (cx - 18, top + 6), (cx - 8, top + 8), (cx - 23, top + 30))
+        for i in range(4):
+            E((255, 250, 240), cx - 11 + i * 7, top - 1 + abs(i - 1.5) * 1.5, 2.5, 2.5)
+    elif hat == "beanie":
+        E(c2, cx - 17, top - 8, 35, 23), R(lit(c2, 1.25), cx - 17, top + 6, 35, 6, 3), E((252, 252, 252), cx - 5, top - 14, 11, 11)
+    elif hat == "chef":
+        for dx in (-13, -5, 3):
+            E((252, 252, 252), cx + dx - 3, top - 15, 17, 18)
+        R((238, 238, 244), cx - 14, top - 3, 30, 10, 3)
+    elif hat == "flower":
+        for i in range(6):
+            col = ((255, 126, 164), (255, 220, 96), (180, 146, 255))[i % 3]
+            x, y = cx - 14 + i * 5.6, top + 2 + abs(i - 2.5) * 1.3
+            for k in range(5):
+                E(col, x + math.cos(k * 1.256) * 2.6 - 2.4, y + math.sin(k * 1.256) * 2.6 - 2.4, 4.8, 4.8)
+            E((255, 240, 170), x - 1.6, y - 1.6, 3.2, 3.2)
+    # دست جلویی و وسیله
+    item = v["item"]
+    holding = item in ("basket", "bread", "book", "map", "fish")
+    hx, hy = (cx + 15, body + 11) if holding else (cx + 13 + sw * 5, body + 14)
+    L(lit(c1, 1.08), (cx + 7, body + 4), (hx, hy), 6.5)
+    if item == "basket":
+        pygame.draw.arc(s, (140, 96, 54), ((hx - 8) * K, (hy - 6) * K, 16 * K, 18 * K), 0, math.pi, int(2 * K))
+        for i, col in enumerate(((232, 82, 82), (255, 206, 70), (112, 190, 90))):
+            E(col, hx - 8 + i * 5.5, hy, 7, 7)
+        R((188, 134, 74), hx - 9, hy + 4, 18, 10, 4), L((150, 102, 56), (hx - 8, hy + 8), (hx + 8, hy + 8), 1)
+    elif item == "bread":
+        E((196, 128, 58), hx - 7, hy - 4, 19, 11), E((246, 196, 114), hx - 5, hy - 4, 15, 6.5)
+    elif item == "book":
+        R((168, 60, 72), hx - 5, hy - 8, 12, 15, 1.5), R((250, 242, 220), hx - 3, hy - 6, 8, 11), R(GOLD, hx - 1, hy - 3, 4, 4, 1)
+    elif item == "map":
+        R((246, 228, 180), hx - 5, hy - 8, 16, 13, 1.5), L((196, 90, 70), (hx - 2, hy), (hx + 3, hy - 4), 1), L((196, 90, 70), (hx + 3, hy - 4), (hx + 8, hy - 1), 1)
+    elif item == "fish":
+        E((140, 192, 222), hx - 6, hy - 1, 17, 9), P((108, 160, 196), (hx - 5, hy + 3.5), (hx - 11, hy - 1), (hx - 11, hy + 8)), E((30, 30, 46), hx + 6, hy + 1, 2, 2)
+    elif item == "bag":
+        pygame.draw.arc(s, lit(c2, 1.2), ((hx - 4.5) * K, (hy - 4) * K, 10 * K, 13 * K), 0, math.pi, int(1.8 * K))
+        R(lit(c2, .82), hx - 7, hy + 3, 15, 14, 5), E(GOLD, hx - 1.5, hy + 6, 4, 4)
+    elif item == "broom":
+        L((140, 98, 58), (hx - 2, hy - 20), (hx + 6, ground - 11), 3), P((226, 188, 92), (hx + 3, ground - 14), (hx + 9, ground - 14), (hx + 15, ground), (hx - 2, ground))
+    elif item == "cane":
+        L((124, 86, 54), (hx, hy), (hx + 5, ground - 2), 3), pygame.draw.arc(s, (124, 86, 54), ((hx - 8) * K, (hy - 6) * K, 11 * K, 12 * K), 0, math.pi, int(3 * K))
+    elif item == "hammer":
+        L((140, 98, 58), (hx, hy + 6), (hx + 6, hy - 10), 3), R((168, 178, 198), hx - 2, hy - 17, 17, 9, 3), R((216, 224, 240), hx, hy - 16, 12, 2.5, 1)
+    elif item == "balloon":
+        L((100, 100, 122), (hx, hy), (hx + 6 + sw * 2, 20), .7), E((246, 96, 118), hx - 3 + sw * 2, 1, 19, 22), E((255, 206, 214), hx + 1 + sw * 2, 5, 6, 8)
+    elif item == "glasses":
+        for ex in (cx - 7, cx + 5.5):
+            pygame.draw.ellipse(s, (74, 58, 84), (ex * K, (top + 14.5) * K, 10.5 * K, 14 * K), int(1.3 * K))
+        L((74, 58, 84), (cx + 3.5, top + 20), (cx + 5.5, top + 20), 1.2)
+    E(skin, hx - 3.5, hy - 2.5, 7, 7)
+    small = pygame.transform.smoothscale(s, (64 * 3 // 2, 88 * 3 // 2))
+    # خط دورِ نرم و رنگی
+    mask = pygame.mask.from_surface(small, 90)
+    rim = mask.to_surface(setcolor=(58, 34, 56, 235), unsetcolor=(0, 0, 0, 0))
+    out = pygame.Surface((small.get_width() + 4, small.get_height() + 4), pygame.SRCALPHA)
+    for dx, dy in ((0, 2), (4, 2), (2, 0), (2, 4), (1, 1), (3, 3), (1, 3), (3, 1)):
+        out.blit(rim, (dx, dy))
+    out.blit(small, (2, 2))
+    img = pygame.transform.smoothscale(out, (out.get_width() * 2 // 3, out.get_height() * 2 // 3))
+    _vill_cache[key] = img
+    return img
+
+
+# ═════════════════ آپدیت ۹: تله‌ها و محیط هم‌تم، برج، اسکیل‌های یکتا و واردروب ═════════════════
+def family(theme):
+    return GROUP_OF.get(THEME_BG.get(theme, (0, "meadow"))[1], "forest")
+
+
+# ───── تله‌ها: چهار نوع (زمینی، فورانی، غلتان، سقوطی) با ظاهر مخصوص هر خانواده‌ی تم ─────
+_ginit9, _gupd9, _traps9 = Game.__init__, Game.update, App.traps_art
+
+
+def _init_hz(self, n):
+    _ginit9(self, n)
+    spots = [("ground", r.x + 12) for r in self.spikes] + [("burst", x) for x in self.jets + self.axes] + [("roll", s[0]) for s in self.saws]
+    rng = random.Random(n * 31)
+    for x in range(700, self.width - 220, 640):
+        spots.append(("fall", x + rng.randint(-60, 60)))
+    if n > 1:
+        for x in range(520, self.width - 260, 900):
+            spots.append(("burst", x + rng.randint(-50, 50)))
+    self.spikes, self.saws, self.axes, self.jets = [], [], [], []
+    self.hz = []
+    for kind, x in sorted(spots, key=lambda p: p[1]):
+        if 300 < x < self.width - 180 and all(abs(x - h[1]) > 55 for h in self.hz) and not any(r.x - 30 < x < r.right + 30 for r in self.pits) \
+                and (self.door is None or abs(x - self.door) > 60):
+            self.hz.append([kind, x])
+
+
+def hazard_state(g, kind, x):
+    """(x, y, مرحله، پیشرفت) ؛ مرحله: idle / warn / hit"""
+    t = g.tick
+    if kind == "ground":
+        return x, GROUND, "hit", 0
+    if kind == "roll":
+        return x + math.sin(t / 55 + x) * 70, GROUND - 9, "hit", t / 8
+    if kind == "burst":
+        p = (t + x) % 200
+        return x, GROUND, "warn" if 95 <= p < 135 else "hit" if 135 <= p < 182 else "idle", min(1, (p - 135) / 10, (182 - p) / 10)
+    p = (t + x * 3) % 210
+    if p < 55:
+        return x, -20, "warn", p / 55
+    if p < 88:
+        return x, -10 + (GROUND - 4) * ((p - 55) / 33) ** 1.6, "hit", 0
+    return x, GROUND, "idle", (p - 88) / 30
+
+
+def _update_hz(self, keys, mouse, firing):
+    _gupd9(self, keys, mouse, firing)
+    if self.state != "play" or self.room is not None:
+        return
+    body = self.p.rect()
+    for kind, hx in getattr(self, "hz", ()):
+        x, y, phase, _ = hazard_state(self, kind, hx)
+        if phase != "hit":
+            continue
+        if kind == "ground":
+            r = pygame.Rect(int(x) - 12, GROUND - 7, 24, 7)
+        elif kind == "burst":
+            r = pygame.Rect(int(x) - 9, GROUND - 54, 18, 54)
+        else:
+            r = pygame.Rect(int(x) - 8, int(y) - 8, 16, 16)
+        if body.colliderect(r):
+            self.hurt(10)
+
+
+Game.__init__, Game.update = _init_hz, _update_hz
+
+
+def hz_ground(sc, f, x, t):
+    y = GROUND
+    if f == "forest":  # بوته‌ی خار
+        for i in range(5):
+            bx = x - 12 + i * 6
+            D.circle(sc, (50, 110, 56), (bx, y - 3), 5), D.line(sc, (90, 58, 40), (bx, y - 4), (bx + (i % 2) * 6 - 3, y - 11), 1.2)
+            D.circle(sc, (230, 60, 90), (bx, y - 5), 1.4)
+    elif f == "snow":  # خرده‌یخ
+        for i, h in enumerate((9, 15, 11, 13)):
+            bx = x - 12 + i * 7
+            D.polygon(sc, (150, 214, 250), [(bx - 4, y), (bx, y - h), (bx + 4, y)]), D.polygon(sc, (236, 250, 255), [(bx - 1, y), (bx, y - h), (bx + 1, y - h * .4)])
+    elif f == "desert":  # شن روان
+        D.ellipse(sc, (176, 130, 70), (x - 18, y - 5, 36, 10))
+        for i in range(3):
+            r = (t / 3 + i * 6) % 17
+            D.ellipse(sc, (226, 190, 120), (x - r, y - r * .28, r * 2, r * .56), .7)
+        D.circle(sc, (240, 232, 210), (x + 6, y - 2), 3)
+    elif f == "fire":  # حوضچه‌ی گدازه
+        D.ellipse(sc, (90, 30, 30), (x - 19, y - 6, 38, 12)), D.ellipse(sc, (255, 110, 30), (x - 16, y - 5, 32, 8))
+        for i in range(4):
+            p = (t + i * 17) % 40
+            D.circle(sc, (255, 210, 80), (x - 11 + i * 7, y - 2 - p * .25), max(.5, 3 - p / 14))
+    elif f == "city":  # سیم برق‌دار
+        D.rect(sc, (60, 66, 84), (x - 15, y - 9, 5, 9)), D.rect(sc, (60, 66, 84), (x + 10, y - 9, 5, 9))
+        pts = [(x - 12 + i * 3, y - 7 + random.uniform(-3, 3)) for i in range(9)]
+        D.lines(sc, (120, 230, 255), False, pts, 1.3), D.circle(sc, (255, 240, 120), pts[t % 9], 2)
+    elif f == "cosmos":  # شکاف خلأ
+        glow(sc, (170, 90, 255), x, y - 3, 20, 120)
+        D.ellipse(sc, (20, 8, 40), (x - 15, y - 5, 30, 9))
+        for i in range(5):
+            a = t / 12 + i * 1.256
+            D.circle(sc, (220, 170, 255), (x + math.cos(a) * 13, y - 4 + math.sin(a) * 5), 1.4)
+    elif f == "gems":  # خوشه‌ی بلور
+        for dx, h, c in ((-9, 10, (255, 110, 200)), (8, 12, (110, 200, 255)), (0, 16, (180, 130, 255))):
+            D.polygon(sc, shade(c, .7), [(x + dx - 4, y), (x + dx - 2, y - h), (x + dx + 1, y)]), D.polygon(sc, c, [(x + dx, y), (x + dx - 2, y - h), (x + dx + 5, y - h * .5), (x + dx + 5, y)])
+    elif f == "bog":  # حوضچه‌ی سم
+        D.ellipse(sc, (60, 90, 30), (x - 18, y - 5, 36, 10)), D.ellipse(sc, (150, 220, 60), (x - 14, y - 4, 28, 7))
+        for i in range(3):
+            p = (t * .7 + i * 14) % 30
+            D.circle(sc, (200, 255, 110), (x - 8 + i * 8, y - 3 - p * .4), 2.5 - p / 16, .8)
+    elif f == "sea":  # شقایق دریایی
+        for i in range(7):
+            bx = x - 12 + i * 4
+            D.line(sc, (255, 120, 150) if i % 2 else (255, 160, 90), (bx, y), (bx + math.sin(t / 10 + i) * 4, y - 9 - i % 3 * 3), 2)
+    else:  # نیزه‌های تله‌ای قصر
+        D.rect(sc, (110, 90, 130), (x - 15, y - 3, 30, 4))
+        h = 9 + abs(math.sin(t / 24 + x)) * 6
+        for i in range(4):
+            bx = x - 10 + i * 7
+            D.line(sc, (130, 100, 60), (bx, y - 2), (bx, y - h), 1.3), D.polygon(sc, GOLD, [(bx - 2.5, y - h), (bx, y - h - 6), (bx + 2.5, y - h)])
+
+
+BURST_COL = dict(forest=(120, 200, 80), snow=(180, 230, 255), desert=(230, 190, 110), fire=(255, 110, 30), city=(255, 60, 90), cosmos=(190, 110, 255),
+                 gems=(120, 230, 220), bog=(170, 210, 60), sea=(80, 170, 240), royal=(255, 200, 80))
+
+
+def hz_burst(sc, f, x, t, phase, k):
+    y, c = GROUND, BURST_COL[f]
+    # پایه
+    if f == "forest":  # گیاه گوشت‌خوار
+        h = 8 if phase != "hit" else 8 + 40 * k
+        D.line(sc, (60, 130, 60), (x, y), (x + math.sin(t / 9) * 3, y - h), 3)
+        for s_ in (-1, 1):
+            D.ellipse(sc, (60, 140, 70), (x + s_ * 9 - 6, y - 5, 12, 6))
+        mouth = 6 if phase == "warn" else 11 if phase == "hit" else 4
+        hx, hy = x + math.sin(t / 9) * 3, y - h
+        D.circle(sc, (210, 60, 90), (hx, hy), 9)
+        D.polygon(sc, (40, 10, 30), [(hx - 9, hy), (hx + 9, hy - mouth), (hx + 9, hy + mouth)])
+        for i in range(3):
+            D.circle(sc, (255, 255, 255), (hx + i * 3, hy - mouth * (.3 + i * .25)), 1)
+        return
+    D.rect(sc, shade(c, .35), (x - 11, y - 5, 22, 5), radius=2), D.ellipse(sc, shade(c, .6), (x - 7, y - 7, 14, 5))
+    if phase == "warn":
+        for i in range(4):
+            D.circle(sc, c, (x - 6 + i * 4, y - 6 - (t * 2 + i * 7) % 12), 1.2)
+        D.ellipse(sc, (255, 60, 60), (x - 13, y - 4, 26, 7), 1)
+    elif phase == "hit" and k > 0:
+        h = 56 * k
+        if f in ("fire", "bog", "desert"):
+            for i in range(9):
+                r = 9 - i * .6
+                D.circle(sc, mix(c, (255, 245, 180) if f == "fire" else (255, 255, 255), i / 14), (x + math.sin(t / 2 + i) * (3 if f != "desert" else 7), y - 6 - i * h / 9), r)
+        elif f == "snow":
+            for i in range(3):
+                D.polygon(sc, mix(c, (255, 255, 255), i / 3), [(x - 11 + i * 3, y), (x + math.sin(t / 3 + i) * 2, y - h - i * 2), (x + 11 - i * 3, y)])
+        elif f == "city":
+            D.line(sc, c, (x, y), (x, y - h), 6), D.line(sc, (255, 220, 230), (x, y), (x, y - h), 2)
+            D.rect(sc, (70, 74, 90), (x - 8, y - h - 6, 16, 6), radius=2)
+        elif f == "cosmos":
+            glow(sc, c, x, y - h / 2, h * .6, 120)
+            for i in range(14):
+                a = t / 4 + i * .9
+                D.circle(sc, mix(c, (255, 255, 255), i / 18), (x + math.cos(a) * 8, y - i * h / 14), 2.4)
+        elif f == "gems":
+            for dx, hh in ((-7, .7), (7, .8), (0, 1)):
+                D.polygon(sc, shade(c, 1.2 if dx == 0 else .8), [(x + dx - 4, y), (x + dx, y - h * hh), (x + dx + 4, y)])
+        elif f == "sea":
+            D.rect(sc, c, (x - 7, y - h, 14, h), radius=6), D.rect(sc, (220, 245, 255), (x - 3, y - h, 3, h))
+            for i in range(6):
+                a = i / 5 * math.pi + math.pi
+                D.circle(sc, (220, 245, 255), (x + math.cos(a) * 11, y - h + math.sin(a) * 6), 3)
+        else:  # مشعل مجسمه‌ای
+            D.rect(sc, (150, 130, 160), (x - 7, y - 20, 14, 20), radius=4)
+            for i in range(8):
+                D.circle(sc, mix((255, 90, 30), (255, 240, 150), i / 8), (x + math.sin(t / 2 + i) * 3, y - 20 - i * h / 14), 8 - i * .7)
+
+
+def hz_body(sc, f, x, y, spin, fall):
+    """چیزی که می‌غلتد یا سقوط می‌کند"""
+    def at(a, r):
+        return (x + math.cos(a) * r, y + math.sin(a) * r)
+    if f == "forest":
+        D.circle(sc, (120, 80, 48), (x, y), 9), D.circle(sc, (200, 160, 110), (x, y), 6), D.circle(sc, (140, 96, 60), (x, y), 3, 1)
+        D.line(sc, (90, 58, 36), (x, y), at(spin, 8), 1.2), D.ellipse(sc, (90, 170, 80), (x + 3, y - 12, 8, 4))
+    elif f == "snow":
+        D.circle(sc, (236, 246, 255), (x, y), 10), D.circle(sc, (180, 205, 235), at(spin, 4), 3), D.circle(sc, (200, 220, 245), at(spin + 3, 6), 2)
+    elif f == "desert":
+        D.circle(sc, (170, 130, 80), (x, y), 9, 1)
+        for i in range(6):
+            D.line(sc, (190, 150, 90) if i % 2 else (140, 104, 64), at(spin + i, 9), at(spin + i * 2.3 + 2, 9), 1)
+    elif f == "fire":
+        D.polygon(sc, (90, 50, 50), [at(spin + i * .9, 10 if i % 2 else 7) for i in range(7)])
+        D.line(sc, (255, 140, 40), at(spin, 7), at(spin + 2.6, 6), 1.5), D.line(sc, (255, 200, 80), (x, y), at(spin + 4.4, 7), 1)
+        if fall:
+            for i in range(4):
+                D.circle(sc, (255, 150 - i * 25, 30), (x, y - 11 - i * 6), 6 - i)
+    elif f == "city":
+        if fall:
+            D.rect(sc, (90, 100, 128), (x - 10, y - 5, 20, 10), radius=4), D.circle(sc, (255, 70, 70), (x, y), 2.5)
+            D.line(sc, (190, 200, 220), (x - 14, y - 8), (x - 2, y - 8), 1.2), D.line(sc, (190, 200, 220), (x + 2, y - 8), (x + 14, y - 8), 1.2)
+        else:
+            D.circle(sc, (170, 60, 56), (x, y), 9), D.circle(sc, (110, 40, 40), (x, y), 9, 1.5), D.line(sc, (240, 200, 90), at(spin, 8), at(spin + math.pi, 8), 2)
+    elif f == "cosmos":
+        glow(sc, (150, 120, 255), x, y, 16, 110)
+        D.circle(sc, (100, 84, 140), (x, y), 8), D.circle(sc, (60, 50, 96), at(spin, 3), 2.5), D.ellipse(sc, (220, 200, 255), (x - 13, y - 3, 26, 6), .8)
+    elif f == "gems":
+        D.polygon(sc, (120, 220, 255), [at(spin + i * math.pi / 3, 11 if i % 3 == 0 else 6) for i in range(6)] if not fall else [(x - 6, y - 9), (x + 6, y - 9), (x, y + 10)])
+        D.line(sc, (255, 255, 255), (x - 2, y - 6), (x + 1, y + 3), 1)
+    elif f == "bog":
+        D.circle(sc, (232, 228, 210), (x, y), 8), D.rect(sc, (232, 228, 210), (x - 4, y + 4, 9, 5), radius=2)
+        for dx in (-3, 3):
+            D.circle(sc, (60, 110, 40), (x + dx, y), 2.2)
+    elif f == "sea":
+        D.circle(sc, (96, 60, 130), (x, y), 7)
+        for i in range(11):
+            D.line(sc, (170, 120, 210), at(spin + i * .571, 6), at(spin + i * .571, 12), 1.2)
+    else:
+        D.circle(sc, (130, 130, 150), (x, y), 8)
+        for i in range(8):
+            D.polygon(sc, (220, 224, 236), [at(spin + i * .785 - .25, 8), at(spin + i * .785, 14), at(spin + i * .785 + .25, 8)])
+        D.circle(sc, GOLD, (x, y), 3)
+
+
+def _traps_themed(self, g, cam, t):
+    sc, f = self.screen, family(g.theme[0])
+    door, pads = g.door, g.pads
+    g.door, g.pads = None, []
+    _traps9(self, g, cam, t)
+    g.door, g.pads = door, pads
+    col = BURST_COL[f]
+    for px in pads:  # سکوی پرش هم‌تم
+        x, h = px - cam, 6 + abs(math.sin(t / 10)) * 2
+        D.rect(sc, shade(col, .55), (x - 4, GROUND - h, 8, h)), D.ellipse(sc, col, (x - 13, GROUND - h - 6, 26, 10))
+        for dx in (-7, 0, 6):
+            D.circle(sc, (255, 255, 255), (x + dx, GROUND - h - 3 + abs(dx) * .1), 1.6)
+    for r, _, _ in g.movers:  # سکوی متحرک
+        for i in range(0, r.w, 9):
+            D.polygon(sc, shade(col, .8 + (i % 2) * .3), [(r.x - cam + i, r.y + r.h), (r.x - cam + i + 4, r.y + r.h + 6), (r.x - cam + i + 8, r.y + r.h)])
+        D.rect(sc, col, (r.x - cam, r.y - 2, r.w, 3), radius=1)
+    for kind, hx in getattr(g, "hz", ()):
+        x, y, phase, k = hazard_state(g, kind, hx)
+        x -= cam
+        if not -90 < x < W + 90:
+            continue
+        if kind == "ground":
+            hz_ground(sc, f, x, t)
+        elif kind == "burst":
+            hz_burst(sc, f, x, t, phase, k)
+        elif kind == "roll":
+            D.ellipse(sc, (30, 24, 40), (x - 9, GROUND - 2, 18, 4))
+            hz_body(sc, f, x, y, k, False)
+        else:
+            if phase == "warn" or phase == "hit":
+                D.ellipse(sc, (255, 70, 70), (x - 11, GROUND - 3, 22, 6), 1)
+            if phase == "hit":
+                hz_body(sc, f, x, y, t / 6, True)
+            elif phase == "idle" and k < 1:
+                for i in range(7):
+                    a = math.pi + i / 6 * math.pi
+                    D.circle(sc, col, (x + math.cos(a) * 20 * k, GROUND - 3 + math.sin(a) * 14 * k), 2.5 * (1 - k))
+    if door is not None and -60 < door - cam < W + 60:  # ورودی اتاق گنج، هم‌تم
+        x = door - cam
+        glow(sc, col, x, GROUND - 22, 34, 110)
+        frame_col = shade(col, .45)
+        D.rect(sc, frame_col, (x - 19, GROUND - 44, 38, 44), radius=16 if f in ("forest", "snow", "bog", "sea", "gems") else 4)
+        D.rect(sc, (20, 12, 30), (x - 12, GROUND - 35, 24, 35), radius=10 if f in ("forest", "snow", "bog", "sea", "gems") else 2)
+        for i in range(6):
+            D.circle(sc, col, (x - 16 + i * 6.4, GROUND - 44 - (2 if i in (2, 3) else 0)), 3)
+        D.circle(sc, (255, 225, 120), (x + math.sin(t / 15) * 4, GROUND - 18 + math.cos(t / 11) * 5), 2)
+
+
+App.traps_art = _traps_themed
+
+# ───── اتاق گنج هم‌تم ─────
+ROOM_PAL = dict(
+    forest=((10, 30, 22), (40, 90, 56), (34, 66, 40), (110, 255, 160), (255, 190, 80)), snow=((12, 26, 56), (80, 140, 190), (60, 100, 140), (170, 235, 255), (120, 200, 255)),
+    desert=((48, 28, 14), (160, 112, 56), (126, 88, 50), (255, 214, 110), (255, 150, 60)), fire=((30, 6, 8), (120, 34, 20), (80, 34, 30), (255, 130, 50), (255, 100, 30)),
+    city=((10, 12, 30), (44, 54, 100), (48, 56, 84), (90, 240, 255), (255, 80, 200)), cosmos=((6, 4, 20), (44, 24, 80), (40, 30, 66), (200, 140, 255), (120, 160, 255)),
+    gems=((12, 8, 34), (58, 30, 78), (68, 46, 92), (220, 120, 255), (90, 170, 255)), bog=((14, 24, 10), (70, 90, 36), (56, 66, 40), (190, 255, 90), (150, 220, 60)),
+    sea=((4, 24, 46), (20, 90, 120), (24, 70, 96), (100, 230, 240), (80, 190, 255)), royal=((34, 10, 30), (120, 50, 80), (100, 60, 90), (255, 214, 100), (255, 140, 70)))
+RP = ["gems"]
+
+
+def vault_background():
+    f = RP[0]
+    top, low, stone, accent, _ = ROOM_PAL[f]
+    key = (W, H, f)
+    if key not in _vault_bg:
+        s = pygame.Surface((W * SS, H * SS))
+        rng = random.Random(len(f) * 7)
+        for y in range(0, H, 3):
+            D.rect(s, mix(top, low, y / H), (0, y, W, 3))
+        for row in range(0, int(GROUND), 18):
+            for x in range(-30 + (row // 18 % 2) * 20, W, 41):
+                if rng.random() < .24:
+                    D.rect(s, shade(stone, rng.uniform(.8, 1.15)), (x, row, 39, 16), radius=4)
+        cx = W / 2
+        for i in range(int(W / 38) + 1):
+            x = i * 38 + rng.randint(-8, 8)
+            h = rng.randint(14, 60)
+            if f == "forest":  # ریشه و پیچک
+                D.line(s, (50, 100, 50), (x, 0), (x + rng.randint(-14, 14), h), 2)
+                for j in range(3):
+                    D.ellipse(s, (80, 160, 80), (x + rng.randint(-8, 6), rng.randint(4, h), 9, 5))
+            elif f == "snow":
+                D.polygon(s, (190, 230, 255), [(x - 6, 0), (x + 6, 0), (x, h)])
+            elif f == "desert" and i % 3 == 0:  # ستون و خط‌نگاره
+                D.rect(s, shade(stone, 1.25), (x - 9, 24, 18, GROUND - 24))
+                for y in range(40, int(GROUND) - 10, 22):
+                    D.circle(s, (90, 56, 30), (x, y), 4, 1), D.line(s, (90, 56, 30), (x - 5, y + 9), (x + 5, y + 9), 1)
+            elif f == "fire":
+                D.lines(s, (255, 120, 40), False, [(x, GROUND), (x + rng.randint(-9, 9), GROUND - h * .6), (x + rng.randint(-14, 14), GROUND - h * 1.2)], 1.5)
+                D.polygon(s, (36, 14, 14), [(x - 9, 0), (x + 9, 0), (x, h * .6)])
+            elif f == "city" and i % 2:  # تابلو نئون و لوله
+                D.rect(s, (30, 34, 56), (x - 4, 0, 8, GROUND)), D.rect(s, rng.choice((accent, (255, 80, 200), (255, 220, 80))), (x - 15, h + 20, 30, 12), 1.5, radius=2)
+            elif f == "cosmos":
+                for j in range(5):
+                    D.circle(s, (255, 255, 255), (x + rng.randint(-18, 18), rng.randint(5, 190)), rng.choice((.5, 1)))
+                if i % 5 == 2:
+                    D.circle(s, (120, 90, 180), (x, h + 30), 15), D.ellipse(s, (230, 190, 255), (x - 25, h + 26, 50, 9), 1)
+            elif f == "bog":
+                D.ellipse(s, (130, 60, 120), (x - 11, GROUND - h - 6, 22, 11)), D.rect(s, (200, 190, 160), (x - 3, GROUND - h, 6, h))
+            elif f == "sea":
+                D.lines(s, (40, 140, 100), False, [(x + math.sin(j) * 7, GROUND - j * h / 5) for j in range(8)], 2.5)
+                D.circle(s, (150, 220, 240), (x + 12, h + 10), rng.randint(2, 5), 1)
+            elif f == "royal" and i % 3 == 0:  # پرده و درفش
+                D.polygon(s, (150, 36, 60), [(x - 14, 16), (x + 14, 16), (x + 14, 96), (x, 82), (x - 14, 96)]), D.circle(s, GOLD, (x, 46), 8, 2)
+            elif f == "gems":
+                D.polygon(s, shade(accent, .5), [(x - 7, 0), (x + 7, 0), (x + 3, h)])
+        for y in range(int(GROUND), H, 9):
+            for x in range(-20 + (y % 2) * 14, W, 31):
+                D.rect(s, shade(stone, rng.uniform(.85, 1.15) - (y - GROUND) / 130), (x, y, 30, 8), radius=1)
+        D.rect(s, accent, (0, GROUND, W, 2))
+        for _ in range(170):
+            side = rng.choice((cx + 165, cx - 40, cx + 130))
+            x = side + rng.gauss(0, 17)
+            y = GROUND - rng.random() * max(1, 17 - abs(x - side) * .6)
+            D.ellipse(s, rng.choice(((255, 204, 60), (255, 226, 110), (236, 176, 40))), (x - 4, y - 2, 8, 4))
+        _vault_bg.clear()
+        _vault_bg[key] = s
+    return _vault_bg[key]
+
+
+_room9 = draw_room
+
+
+def _draw_room_themed(app, g):
+    RP[0] = family(g.theme[0])
+    _room9(app, g)
+
+
+draw_room = _draw_room_themed
+
+# ───── پس‌زمینه‌ی مخصوص برای تم‌هایی که فقط رنگشان فرق داشت ─────
+def far_layer(s, kind, cam, t, col):
+    for i in range(int(W / 120) + 4):
+        x = i * 130 - cam * .22 % 130 - 60
+        r = random.Random(int((cam * .22 + i * 130) // 130) * 17 + len(kind))
+        h = r.randint(50, 100)
+        if kind == "needles":
+            for dx, k in ((-30, .7), (0, 1.25), (34, .9)):
+                D.polygon(s, col, [(x + dx - 13, GROUND), (x + dx, GROUND - h * k), (x + dx + 13, GROUND)])
+        elif kind == "mesas":
+            D.polygon(s, col, [(x - 56, GROUND), (x - 34, GROUND - h), (x + 30, GROUND - h), (x + 52, GROUND)])
+            D.rect(s, shade(col, 1.2), (x - 36, GROUND - h, 68, 6))
+        elif kind == "domes":
+            D.rect(s, col, (x - 30, GROUND - h * .7, 60, h * .7)), D.ellipse(s, col, (x - 30, GROUND - h * .7 - 26, 60, 52)), D.line(s, col, (x, GROUND - h * .7 - 24), (x, GROUND - h * .7 - 42), 2)
+        elif kind == "isles":
+            y = 50 + h * .7 + math.sin(t / 50 + i) * 4
+            D.polygon(s, col, [(x - 36, y), (x + 36, y), (x + 8, y + 34), (x - 6, y + 22)]), D.ellipse(s, shade(col, 1.3), (x - 38, y - 7, 76, 14))
+        elif kind == "arches":
+            D.rect(s, col, (x - 60, GROUND - h - 20, 16, h + 20)), D.rect(s, col, (x + 44, GROUND - h - 20, 16, h + 20))
+            D.arc(s, col, (x - 60, GROUND - h - 65, 120, 90), 0, math.pi, 12)
+        elif kind == "broken":
+            for dx in (-38, -8, 30):
+                hh = r.randint(30, 110)
+                D.rect(s, col, (x + dx, GROUND - hh, 15, hh)), D.polygon(s, col, [(x + dx, GROUND - hh), (x + dx + 15, GROUND - hh - 9), (x + dx + 15, GROUND - hh)])
+        elif kind == "swells":
+            for k in range(3):
+                D.ellipse(s, shade(col, 1 + k * .15), (x - 80 + math.sin(t / 30 + k) * 10, GROUND - 56 + k * 17, 160, 60))
+        elif kind == "shards":
+            for k in range(3):
+                bx = x - 34 + k * 34
+                D.polygon(s, shade(col, 1 + k * .15), [(bx - 10, GROUND), (bx - 16, GROUND - h * .6), (bx + 4, GROUND - h - k * 9), (bx + 12, GROUND)])
+        elif kind == "stalks":
+            D.rect(s, col, (x - 7, 0, 14, GROUND)), D.line(s, col, (x, 70), (x + 40, 34), 6), D.circle(s, shade(col, 1.2), (x + 44, 30), 20)
+        elif kind == "orbs":
+            y = 36 + h * .9
+            D.circle(s, col, (x, y), h * .3), D.circle(s, shade(col, 1.3), (x - h * .08, y - h * .08), h * .14)
+        elif kind == "gables":
+            for dx in (-34, 22):
+                D.rect(s, col, (x + dx - 20, GROUND - h * .6, 40, h * .6)), D.polygon(s, shade(col, .8), [(x + dx - 27, GROUND - h * .6), (x + dx, GROUND - h - 8), (x + dx + 27, GROUND - h * .6)])
+        elif kind == "steps":
+            for k in range(5):
+                D.rect(s, shade(col, 1 + k * .06), (x - 55 + k * 11, GROUND - (k + 1) * h / 5, 110 - k * 22, h / 5 + 1))
+        elif kind == "ribs":
+            for k in range(4):
+                D.arc(s, col, (x - 50 + k * 24, GROUND - h + k * 8, 44, (h - k * 8) * 2), .1, math.pi - .1, 6)
+        else:  # fins
+            for k in range(2):
+                D.polygon(s, col, [(x - 40 + k * 50, GROUND), (x - 24 + k * 50, GROUND - h - 20), (x - 6 + k * 50, GROUND - h * .6), (x + k * 50, GROUND)])
+
+
+def near_layer(s, kind, cam, t, col):
+    for i in range(int(W / 90) + 4):
+        x = i * 104 - cam * .5 % 104 - 30
+        j = int((cam * .5 + i * 104) // 104)
+        y = GROUND
+        if kind == "pagoda":
+            if j % 2 == 0:
+                for k in range(3):
+                    D.rect(s, shade(col, .8), (x - 14 + k * 3, y - 24 - k * 24, 28 - k * 6, 24)), D.polygon(s, col, [(x - 27 + k * 4, y - 22 - k * 24), (x, y - 36 - k * 24), (x + 27 - k * 4, y - 22 - k * 24)])
+        elif kind == "lamps":
+            D.line(s, (60, 50, 60), (x - 50, 36), (x + 54, 46), 1)
+            ly = 52 + math.sin(t / 30 + j) * 3
+            glow(s, col, x, ly + 8, 18, 90), D.ellipse(s, col, (x - 7, ly, 14, 18)), D.rect(s, GOLD, (x - 5, ly - 2, 10, 3))
+        elif kind == "shelves":
+            D.rect(s, (70, 46, 40), (x - 26, y - 110, 52, 110))
+            for k in range(4):
+                for b in range(7):
+                    D.rect(s, shade(col, .6 + (b * 3 + k + j) % 5 * .18), (x - 23 + b * 7, y - 104 + k * 27 + (b + j) % 3 * 2, 5, 20 - (b + j) % 3 * 2))
+        elif kind == "cogs":
+            cy, r = y - 60 - (j % 3) * 30, 20 + j % 2 * 8
+            for k in range(10):
+                a = t / (60 if j % 2 else -60) + k * .628
+                D.line(s, col, (x, cy), (x + math.cos(a) * (r + 7), cy + math.sin(a) * (r + 7)), 5)
+            D.circle(s, col, (x, cy), r), D.circle(s, shade(col, .5), (x, cy), r * .4)
+        elif kind == "vats":
+            D.rect(s, shade(col, .45), (x - 16, y - 70, 32, 70), radius=10), D.rect(s, col, (x - 12, y - 52, 24, 48), radius=7)
+            for k in range(3):
+                D.circle(s, shade(col, 1.6), (x - 6 + k * 6, y - 8 - (t * .6 + k * 17 + j * 9) % 40), 2)
+            D.line(s, shade(col, .45), (x, y - 70), (x, y - 110), 4), D.line(s, shade(col, .45), (x, y - 110), (x + 52, y - 110), 4)
+        elif kind == "manor":
+            if j % 2 == 0:
+                D.rect(s, col, (x - 30, y - 80, 60, 80)), D.polygon(s, col, [(x - 36, y - 80), (x - 12, y - 118), (x + 12, y - 80)]), D.polygon(s, col, [(x + 6, y - 80), (x + 22, y - 104), (x + 38, y - 80)])
+                for wx, wy in ((-18, -64), (8, -64), (-18, -36), (8, -36)):
+                    D.rect(s, (255, 214, 90) if (j + wx + wy + t // 90) % 3 else (40, 30, 50), (x + wx, y + wy, 10, 14))
+            else:
+                D.line(s, col, (x, y), (x, y - 70), 4), D.line(s, col, (x, y - 50), (x - 24, y - 76), 2), D.line(s, col, (x, y - 62), (x + 20, y - 88), 2)
+        elif kind == "piers":
+            D.rect(s, col, (x - 4, y - 46, 8, 46)), D.line(s, col, (x - 52, y - 40), (x + 52, y - 40), 4)
+            D.circle(s, (255, 240, 180), (x, y - 52), 3 + (t // 20 + j) % 2), D.line(s, shade(col, 1.6), (x - 20, y - 4 + math.sin(t / 15 + j) * 2), (x + 20, y - 4), 1.5)
+        elif kind == "obelisks":
+            D.polygon(s, col, [(x - 9, y), (x - 6, y - 96), (x, y - 110), (x + 6, y - 96), (x + 9, y)])
+            glow(s, (190, 120, 255), x, y - 70, 12, 120), D.circle(s, (220, 180, 255), (x, y - 70), 2.5)
+        elif kind == "bones":
+            D.line(s, col, (x - 24, y - 6), (x + 18, y - 34), 6), D.circle(s, col, (x + 20, y - 36), 6), D.circle(s, col, (x - 26, y - 5), 6)
+            if j % 3 == 0:
+                D.circle(s, col, (x + 30, y - 14), 13), D.circle(s, shade(col, .35), (x + 25, y - 16), 4), D.circle(s, shade(col, .35), (x + 35, y - 16), 4)
+        elif kind == "totems":
+            for k in range(3):
+                D.rect(s, shade(col, 1 - k * .14), (x - 12, y - 24 - k * 24, 24, 23), radius=4)
+                D.circle(s, (255, 240, 200), (x - 5, y - 15 - k * 24), 2), D.circle(s, (255, 240, 200), (x + 5, y - 15 - k * 24), 2)
+        elif kind == "idols":
+            D.rect(s, col, (x - 18, y - 22, 36, 22)), D.ellipse(s, col, (x - 13, y - 62, 26, 44)), D.circle(s, col, (x, y - 68), 11), D.circle(s, GOLD, (x, y - 68), 17, 1.5)
+        elif kind == "flags":
+            D.line(s, (90, 80, 90), (x, y), (x, y - 90), 3)
+            w_ = [(x, y - 90), (x + 20, y - 86 + math.sin(t / 8 + j) * 4), (x + 40, y - 80 + math.sin(t / 8 + j + 1) * 5), (x + 20, y - 70 + math.sin(t / 8 + j) * 4), (x, y - 68)]
+            D.polygon(s, col, w_)
+        elif kind == "lilies":
+            for k in (-22, 18):
+                D.ellipse(s, (60, 140, 90), (x + k - 17, y - 8, 34, 10))
+                for a in range(5):
+                    D.ellipse(s, col, (x + k + math.cos(a * 1.256) * 7 - 4, y - 17 + math.sin(a * 1.256) * 3, 8, 13))
+                D.circle(s, GOLD, (x + k, y - 11), 3)
+        elif kind == "bolts":
+            if (t // 9 + j * 5) % 23 == 0:
+                pts = [(x + random.randint(-16, 16), k * 26) for k in range(7)]
+                D.lines(s, col, False, pts, 3), D.lines(s, (255, 255, 255), False, pts, 1)
+            D.ellipse(s, (80, 80, 110), (x - 46, 8 + j % 3 * 10, 92, 26))
+        elif kind == "boulders":
+            D.ellipse(s, col, (x - 30, y - 30, 56, 40)), D.ellipse(s, shade(col, 1.25), (x - 20, y - 26, 24, 14))
+            D.line(s, (255, 130, 40), (x - 12, y - 24), (x + 4, y - 4), 1.5)
+        elif kind == "portals":
+            if j % 2 == 0:
+                cy = 100 + math.sin(t / 40 + j) * 10
+                for k in range(4):
+                    D.ellipse(s, mix(col, (255, 255, 255), k / 6), (x - 26 + k * 6, cy - 44 + k * 10, 52 - k * 12, 88 - k * 20), 2)
+        elif kind == "blossoms":
+            D.line(s, (90, 56, 50), (x, y), (x + 6, y - 66), 6), D.line(s, (90, 56, 50), (x + 4, y - 44), (x - 24, y - 70), 3)
+            for k in range(11):
+                D.circle(s, shade(col, .85 + k % 3 * .15), (x + 6 + math.cos(k * 1.7) * 28, y - 76 + math.sin(k * 2.3) * 18), 9)
+        elif kind == "monoliths":
+            D.rect(s, col, (x - 20, y - 70 - j % 3 * 14, 16, 70 + j % 3 * 14), radius=6), D.rect(s, col, (x + 8, y - 46, 14, 46), radius=6)
+            D.line(s, shade(col, 2), (x - 12, y - 60), (x - 12, y - 40), 1.5)
+        else:  # chains
+            h = 70 + (j * 31) % 60
+            for k in range(int(h / 9)):
+                D.ellipse(s, col, (x - 4 + math.sin(t / 40 + j) * k * .4, k * 9, 8 if k % 2 else 5, 11), 1.5)
+            D.rect(s, shade(col, 1.2), (x - 11 + math.sin(t / 40 + j) * h / 22, h, 22, 18), radius=3)
+
+
+# (لایه‌ی دور، رنگ)، (لایه‌ی نزدیک، رنگ) — هیچ ترکیبی تکرار نمی‌شود
+SCENES = {
+    "Sakura Night": ("orbs", (240, 230, 255), "pagoda", (130, 60, 110)), "Sky Islands": ("isles", (110, 170, 120), "flags", (240, 120, 90)),
+    "Celestial Gate": ("arches", (236, 214, 150), "idols", (214, 190, 220)), "Frozen Throne": ("needles", (130, 180, 230), "chains", (190, 220, 250)),
+    "Storm Sea": ("swells", (40, 70, 110), "bolts", (190, 210, 255)), "Mirror Lake": ("fins", (130, 170, 210), "lilies", (245, 170, 210)),
+    "Aurora Peaks": ("shards", (90, 130, 180), "monoliths", (60, 80, 120)), "Bone Desert": ("ribs", (210, 190, 160), "bones", (240, 232, 210)),
+    "Thunder Plateau": ("mesas", (130, 90, 90), "bolts", (255, 240, 140)), "Golden Temple": ("domes", (210, 160, 60), "idols", (240, 190, 70)),
+    "War Ruins": ("broken", (110, 90, 80), "flags", (180, 50, 50)), "Ember Forge": ("steps", (90, 40, 40), "cogs", (170, 80, 50)),
+    "Lava Palace": ("domes", (110, 34, 40), "chains", (200, 90, 50)), "Crystal Cavern": ("shards", (100, 70, 180), "boulders", (70, 56, 100)),
+    "Coral Abyss": ("swells", (20, 50, 90), "totems", (200, 90, 120)), "Moon Garden": ("orbs", (210, 214, 236), "blossoms", (170, 200, 255)),
+    "Stardust Road": ("isles", (80, 70, 140), "portals", (255, 200, 120)), "Void Rift": ("ribs", (70, 30, 110), "portals", (190, 90, 255)),
+    "The World's End": ("broken", (60, 30, 50), "obelisks", (40, 20, 40)), "Mushroom Deep": ("stalks", (90, 60, 110), "lamps", (130, 240, 200)),
+    "Jade Forest": ("needles", (50, 130, 100), "idols", (90, 180, 130)), "Clockwork City": ("gables", (130, 100, 70), "cogs", (200, 160, 80)),
+    "Toxic Lab": ("steps", (50, 70, 60), "vats", (150, 240, 70)), "Haunted Manor": ("gables", (50, 40, 70), "manor", (30, 22, 40)),
+    "Neon Ocean": ("fins", (60, 30, 110), "piers", (0, 210, 220)), "Shadow Capital": ("domes", (40, 26, 66), "obelisks", (24, 16, 44)),
+    "Ancient Library": ("arches", (90, 66, 56), "shelves", (210, 120, 80)), "Sugar Volcano": ("needles", (230, 130, 170), "totems", (150, 90, 70)),
+}
+_scene9 = draw_scene
+
+
+def draw_scene(s, th, t, cam):
+    sc_ = SCENES.get(th[0])
+    if not sc_:
+        return _scene9(s, th, t, cam)
+    far, fc, near, nc = sc_
+    s.blit(sky(th[1], THEME_BG[th[0]][0]), (0, 0))
+    for i in range(36):
+        D.circle(s, mix(fc, (255, 255, 255), .65), ((i * 127 - cam * .08) % W, (i * 71) % 130 + math.sin(t / 30 + i) * 2), .5 + (i % 7 == 0))
+    far_layer(s, far, cam, t, fc)
+    near_layer(s, near, cam, t, nc)
+
+
+# ───────────── واردروب: هر آیتم به اندازه و جای سرِ همان اسکین ─────────────
+_acc_plain = draw_accessory
+
+
+def draw_aura(s, kind, col, x, y, w, h, phase):
+    """هاله‌ها؛ (x, y) پایین وسط، w و h اندازه‌ی بدن"""
+    light = mix(col, (255, 255, 255), .55)
+    a = phase / 8
+    if kind == "Flame Aura":
+        for i in range(12):
+            u = (a + i * .137) % 1
+            px = x + math.sin(i * 2.4) * w * (.55 - u * .2)
+            py = y - u * h * .95
+            r = w * .075 * (1 - u) + 1.2
+            pygame.draw.polygon(s, col if i % 3 else light, [(px - r, py), (px, py - r * 3), (px + r, py), (px, py + r)])
+        return
+    for i in range(10):
+        u = (a + i / 10) % 1
+        ang = i * .628 + a * math.tau / 2
+        px, py = x + math.cos(ang) * w * .62, y - h * .5 + math.sin(ang) * h * .45
+        r = max(2, int(h * .032))
+        if kind == "Hearts Aura":
+            py = y - u * h
+            px = x + math.sin(i * 1.9 + u * 3) * w * .6
+            for dx in (-r * .55, r * .55):
+                pygame.draw.circle(s, col, (px + dx, py), r * .65)
+            pygame.draw.polygon(s, col, [(px - r * 1.15, py + r * .15), (px + r * 1.15, py + r * .15), (px, py + r * 1.4)])
+        elif kind == "Spark Aura":
+            if (i + phase) % 3:
+                pts = [(px, py - r * 2), (px - r, py), (px + r * .5, py - r * .2), (px - r * .3, py + r * 2)]
+                pygame.draw.lines(s, col, False, pts, max(2, r // 2 + 1))
+                pygame.draw.circle(s, light, (px, py), r * .4)
+        elif kind == "Leaf Aura":
+            py = y - (1 - u) * h
+            px = x + math.sin(i * 2.2 + u * 6) * w * .65
+            turn = u * 9 + i
+            ca, sa = math.cos(turn) * r * 1.5, math.sin(turn) * r * 1.5
+            pygame.draw.polygon(s, col, [(px + ca, py + sa), (px - sa * .5, py + ca * .5), (px - ca, py - sa), (px + sa * .5, py - ca * .5)])
+            pygame.draw.line(s, light, (px - ca, py - sa), (px + ca, py + sa), 1)
+        else:  # Bubble
+            py = y - u * h * 1.05
+            px = x + math.sin(i * 2.7) * w * .6 + math.sin(u * 7) * 3
+            pygame.draw.circle(s, col, (px, py), r * (.7 + i % 3 * .35), 2)
+            pygame.draw.circle(s, (255, 255, 255), (px - r * .35, py - r * .35), max(1, r * .3))
+
+
+def draw_accessory(s, item, hx, top, t=0):
+    a = ACCESSORIES[item]
+    if "Aura" in a["kind"]:  # نماد فروشگاه
+        draw_aura(s, a["kind"], a["color"], hx, top + 34, 26, 34, 2)
+        return
+    _acc_plain(s, item, hx, top, t)
+
+
+def dress(canvas, name, worn, left, top, w, h, frame, phase, back):
+    """آیتم‌های پوشیده را روی بدن (با چپ‌بالای داده‌شده و اندازه‌ی w×h) می‌کشد"""
+    cx_, top_, hw, eye, neck = ART[name]["hb"]
+    headx, headw = left + w * cx_ / 100, hw * h
+    crown = top + h * top_ / 100
+    for slot, item in worn.items():
+        if item not in ACCESSORIES:
+            continue
+        a = ACCESSORIES[item]
+        kind = a["kind"]
+        if "Aura" in kind:
+            if back == (kind == "Flame Aura"):  # آتش پشت بدن می‌سوزد
+                draw_aura(canvas, kind, a["color"], left + w / 2, top + h, max(h * .42, w * .7), h, phase)
+            continue
+        behind = a["slot"] == "back"
+        if behind != back:
+            continue
+        layer = pygame.Surface((96, 104), pygame.SRCALPHA)
+        _acc_plain(layer, item, 48, 32, frame)
+        if behind:
+            k, src, dst = h / 62, (48, 32 + 26), (headx, top + h * (neck + 9) / 100)
+        elif kind == "Scarf":
+            k, src, dst = headw / 19, (48, 32 + 21), (headx, top + h * neck / 100)
+        elif a["slot"] == "face":
+            k, src, dst = headw / 21, (48, 32 + 13), (headx, top + h * eye / 100)
+        else:
+            sink = {"Halo": -1, "Witch Hat": 3, "Top Hat": 3, "Santa Cap": 4, "Viking Helm": 5, "Flower Wreath": 4, "Crown": 2}.get(kind, 3)
+            k, src, dst = headw / 20, (48, 32 + sink), (headx, crown + (headw * .08 if kind != "Halo" else -headw * .12))
+        layer = pygame.transform.scale(layer, (max(1, round(96 * k)), max(1, round(104 * k))))
+        canvas.blit(layer, (round(dst[0] - src[0] * k), round(dst[1] - src[1] * k)))
+
+
+def dressed_pose(name, height, frame, blink):
+    """تصویر اسکین همراه لباس‌ها؛ (بوم، محل دست). پاها در پایین و وسط بوم‌اند"""
+    body, hand = art_pose(name, height, frame, blink)
+    worn = dict(S["acc"]) if name == S["skin"] else {}
+    if not worn:
+        return body, hand
+    phase = pygame.time.get_ticks() // 130 % 8
+    key = ("dress", name, height, frame, blink, phase, tuple(sorted(worn.items())))
+    if key not in _art_cache:
+        if len(_art_cache) > 700:
+            for k in [k for k in _art_cache if k[0] == "dress"]:
+                del _art_cache[k]
+        px, py = int(height * .5), int(height * .42)
+        c = pygame.Surface((body.get_width() + px * 2, body.get_height() + py), pygame.SRCALPHA)
+        base = art_base(name, height)
+        bw, bh = base.get_size()
+        bl, bt = px + (body.get_width() - bw) // 2, py + body.get_height() - bh
+        dress(c, name, worn, bl, bt, bw, bh, frame, phase, True)
+        c.blit(body, (px, py))
+        dress(c, name, worn, bl, bt, bw, bh, frame, phase, False)
+        _art_cache[key] = (c, (hand[0] + px, hand[1] + py))
+    return _art_cache[key]
+
+
+# ───────────── برج بی‌پایان: منوی برج و میدان مبارزه‌ی اسلایم‌ها ─────────────
+SLIMES.update({"Bat": (16, 1.9, 6, (150, 110, 200), 8), "Skull": (46, .6, 9, (228, 226, 210), 10), "Ghost": (34, .9, 9, (170, 220, 255), 10),
+               "Golem": (170, .38, 18, (160, 140, 130), 15), "Shroom": (40, .7, 8, (230, 90, 110), 10), "Spider": (26, 1.1, 10, (90, 80, 120), 9),
+               "Wisp": (22, .9, 7, (120, 255, 210), 7), "Bone King": (170, .6, 16, (235, 225, 190), 17), "Golem Lord": (240, .4, 20, (255, 150, 80), 20)})
+BOSS_FLOOR = ("King", "Bone King", "Golem Lord")
+UNLOCK_AT = (("Green", 1), ("Blue", 1), ("Red", 2), ("Bat", 3), ("Purple", 4), ("Shroom", 6), ("Skull", 8), ("Spider", 10), ("Ghost", 12), ("Golem", 14), ("Wisp", 16))
+
+
+class Tower:
+    def __init__(self, floor):
+        self.floor = floor
+        self.x, self.y, self.z, self.vz = VIEW["fw"] / 2, 190.0, 0, 0
+        self.maxhp = self.hp = 100 + S["hp"] * 20
+        self.cd = self.inv = self.dash = self.t = self.combo = self.combo_t = self.c1 = self.c2 = self.shake = 0
+        self.face, self.aim = 1, (1, 0)
+        self.foes, self.shots, self.nums, self.fx = [], [], [], []
+        pool = [k for k, f in UNLOCK_AT if floor >= f]
+        rng = random.Random(floor * 977)
+        newest = pool[-3:]  # هر طبقه ترکیب خودش را دارد
+        mix_ = rng.sample(pool, min(len(pool), 4)) + newest[-1:]
+        self.queue = [rng.choice(mix_) for _ in range(min(40, 7 + floor * 2))]
+        if floor % 7 == 0:
+            self.queue.insert(rng.randrange(len(self.queue)), "Gold")
+        if floor % 5 == 0:
+            self.queue.insert(0, BOSS_FLOOR[(floor // 5 - 1) % 3])
+        self.state, self.reward = "play", {}
+
+    def spawn(self, kind, x=None, y=None):
+        hp = SLIMES[kind][0] * (1 + .14 * self.floor + .004 * self.floor ** 2)
+        if x is None:
+            x, y = random.choice((34, VIEW["fw"] - 34)), random.uniform(135, 238)
+        self.foes.append(dict(k=kind, x=x, y=y, hp=hp, max=hp, hop=random.random() * 6, flash=0, cd=random.randint(70, 190), born=24))
+
+    def power(self):
+        g = GUNS[S["gun"]]
+        return g[1] * (1 + .05 * S["dmg"] + bonus("dmg")) * wmult(S["gun"]) * (1 + min(self.combo, 50) * .01)
+
+    def strike(self, f, dmg):
+        if f not in self.foes:
+            return
+        crit = random.random() < .1 + pet_bonus("crit") + acc_bonus("crit")
+        dmg *= 1.8 if crit else 1
+        f["hp"] -= dmg
+        f["flash"] = 6
+        self.combo, self.combo_t = self.combo + 1, 150
+        peak("combo", self.combo)
+        bump("damage", int(dmg))
+        self.nums.append([f["x"] + random.randint(-6, 6), f["y"] - SLIMES[f["k"]][4] - 16, str(int(dmg)), 35, crit])
+        col = SLIMES[f["k"]][3]
+        self.fx += [["p", f["x"], f["y"] - 8, random.uniform(-2, 2), random.uniform(-3, 0), 18, col] for _ in range(3)]
+        if f["hp"] <= 0:
+            self.foes.remove(f)
+            bump("tower_kills")
+            bump("kills")
+            self.fx += [["p", f["x"], f["y"] - 6, random.uniform(-3, 3), random.uniform(-4, 0), 30, col] for _ in range(16)]
+            if f["k"] in BOSS_FLOOR:
+                bump("kings")
+                S["cores"][1] += 1
+                self.shake = 20
+            elif f["k"] == "Gold":
+                S["coins"] += 100
+
+    def nova(self, n, dmg, color):
+        self.shots += [dict(x=self.x, y=self.y - 10, vx=math.cos(i * math.tau / n) * 5, vy=math.sin(i * math.tau / n) * 3.5, dmg=dmg, life=60, foe=False, c=color, pierce=True, hit=[], sh=None) for i in range(n)]
+
+    def skill(self, k):
+        if self.state != "play" or weapon_level(S["gun"])[0] < SKILL_REQ[k]:
+            return
+        _, _, elem = WEAPON_SKILLS[S["gun"]][k]
+        col, sig = ELEMENTS[elem], SIGNATURE[(S["gun"], k)]
+        if k == 0 and not self.c1:
+            self.c1 = 300
+            self.nova(14, self.power() * 1.6 + 12, col)
+        elif k == 1 and not self.c2:
+            self.c2 = 480
+            for f in self.foes[:]:
+                if math.hypot(f["x"] - self.x, f["y"] - self.y) < 120:
+                    self.strike(f, self.power() * 2 + f["max"] * .2)
+        elif k == 2 and self.combo >= 20:
+            for f in self.foes[:]:
+                self.strike(f, self.power() * 3 + f["max"] * .3)
+            self.combo, self.inv, self.shake = 0, 90, 16
+        else:
+            return
+        self.fx.append(["sig", sig, self.x, self.y - 12, 0, 80 if k == 2 else 48, col, self.face, 1.8 if k == 2 else 1])
+        bump("skills")
+
+    def hurt(self, d):
+        if self.inv <= 0:
+            self.hp -= d * (1 + self.floor / 60) * (1 - bonus("armor"))
+            self.inv, self.combo, self.shake = 45, 0, 8
+
+    def update(self, keys, mouse, firing):
+        if self.state != "play":
+            return
+        self.t += 1
+        for k in ("cd", "inv", "c1", "c2", "shake"):
+            setattr(self, k, max(0, getattr(self, k) - 1))
+        self.combo_t -= 1
+        if self.combo_t <= 0:
+            self.combo = 0
+        dx, dy = PAD["joy"]
+        sp = 2.2 * (1 + bonus("spd"))
+        if self.dash > 0:
+            self.dash -= 1
+            sp *= 3.2
+            self.fx.append(["ghost", self.x, self.y - self.z, 10])
+        self.x = max(22, min(W - 22, self.x + dx * sp))
+        self.y = max(130, min(246, self.y + dy * sp * .75))
+        if keys[pygame.K_SPACE] and self.z == 0:
+            self.vz = 5.4
+        self.z = max(0, self.z + self.vz)
+        self.vz = self.vz - .32 if self.z > 0 else 0
+        ax, ay = mouse[0] - self.x, mouse[1] - (self.y - self.z - 12)
+        d = math.hypot(ax, ay) or 1
+        self.aim, self.face = (ax / d, ay / d), 1 if ax >= 0 else -1
+        g = GUNS[S["gun"]]
+        if firing and self.cd <= 0:
+            self.cd = g[2]
+            base = math.atan2(self.aim[1], self.aim[0])
+            if g[7] == "melee":
+                for f in self.foes[:]:
+                    fx, fy = f["x"] - self.x, f["y"] - self.y
+                    if math.hypot(fx, fy) < g[5] + 20 + SLIMES[f["k"]][4] and fx * self.aim[0] + fy * self.aim[1] > -8:
+                        self.strike(f, self.power())
+                self.fx.append(["slash", self.x, self.y - self.z - 12, base, 12, g[5] + 20, g[6]])
+            else:
+                for i in range(g[3]):
+                    a = base + (i - (g[3] - 1) / 2) * g[4]
+                    self.shots.append(dict(x=self.x + math.cos(a) * 16, y=self.y - self.z - 12 + math.sin(a) * 16, vx=math.cos(a) * g[5], vy=math.sin(a) * g[5],
+                                           dmg=self.power(), life=80, foe=False, c=g[6], pierce=g[7] == "pierce", boom=g[7] == "boom", hit=[]))
+                self.fx.append(["muzzle", self.x + self.aim[0] * 26, self.y - self.z - 12 + self.aim[1] * 26, 5, g[6]])
+        if self.queue and self.t % 75 == 1 and len(self.foes) < 16:
+            for _ in range(min(4 + self.floor // 15, len(self.queue))):
+                self.spawn(self.queue.pop(0))
+        for f in self.foes[:]:
+            self.move_foe(f)
+        for b in self.shots[:]:
+            b["x"] += b["vx"]
+            b["y"] += b["vy"]
+            b["life"] -= 1
+            gone = b["life"] <= 0
+            if b["foe"]:
+                if math.hypot(b["x"] - self.x, b["y"] - self.y + 10) < 9 and self.z < 18:
+                    self.hurt(b["dmg"])
+                    gone = True
+            else:
+                for f in self.foes[:]:
+                    size = SLIMES[f["k"]][4]
+                    if f not in b["hit"] and abs(b["x"] - f["x"]) < size + 5 and -size * 2 - 10 < b["y"] - f["y"] < 9:
+                        b["hit"].append(f)
+                        self.strike(f, b["dmg"])
+                        if b.get("boom"):
+                            for o in self.foes[:]:
+                                if o is not f and math.hypot(o["x"] - f["x"], o["y"] - f["y"]) < 45:
+                                    self.strike(o, b["dmg"] * .6)
+                            self.fx.append(["boom", f["x"], f["y"] - 8, 16])
+                        if not b["pierce"]:
+                            gone = True
+                            break
+            if gone:
+                self.shots.remove(b)
+        if self.hp <= 0:
+            self.state = "dead"
+            bump("deaths")
+            save()
+        elif not self.foes and not self.queue:
+            self.clear()
+
+    def move_foe(self, f):
+        k = f["k"]
+        _, spd, dmg, col, size = SLIMES[k]
+        f["hop"] += .12
+        f["flash"] -= 1
+        f["cd"] -= 1
+        if f["born"] > 0:
+            f["born"] -= 1
+            return
+        vx, vy = self.x - f["x"], self.y - f["y"]
+        d = math.hypot(vx, vy) or 1
+        ux, uy = vx / d, vy / d
+        step = abs(math.sin(f["hop"])) * 1.5
+        if k == "Bat":
+            step = 1.0
+            ux, uy = ux + math.sin(f["hop"]) * .9, uy + math.cos(f["hop"] * 1.3) * .9
+        elif k == "Spider":
+            step = 3.2 if f["cd"] % 90 < 18 else .3
+        elif k == "Ghost":
+            step = 1.0
+        elif k == "Wisp":
+            ux, uy = (ux * .3 - uy, uy * .3 + ux) if d < 120 else (ux, uy)
+            step = 1.0
+        elif k in ("Golem", "Golem Lord"):
+            step = 1.0
+        if not (k in ("Purple", "Skull") and d < 130):
+            f["x"] = max(14, min(W - 14, f["x"] + ux * spd * step))
+            f["y"] = max(130, min(246, f["y"] + uy * spd * step * .8))
+        solid = not (k == "Ghost" and math.sin(f["hop"] * .4) < -.3)
+        if solid and d < size + 8 and self.z < size:
+            self.hurt(dmg)
+
+        def fire(a, v, dm=8):
+            self.shots.append(dict(x=f["x"], y=f["y"] - 10, vx=math.cos(a) * v, vy=math.sin(a) * v * .8, dmg=dm, life=130, foe=True, c=col))
+        if f["cd"] <= 0:
+            f["cd"] = 170
+            a = math.atan2(vy, vx)
+            if k in ("Purple", "Wisp"):
+                fire(a, 2.4)
+            elif k == "Skull":
+                for off in (-.25, 0, .25):
+                    fire(a + off, 2.1)
+            elif k == "Shroom":
+                for i in range(6):
+                    fire(i * math.pi / 3, 1.1, 6)
+            elif k in ("King", "Golem Lord"):
+                for i in range(14):
+                    fire(i * .449, 2.2, 12)
+                if k == "King":
+                    for _ in range(3):
+                        if len(self.foes) < 16:
+                            self.spawn("Green", f["x"] + random.randint(-40, 40), max(130, min(246, f["y"] + random.randint(-20, 20))))
+            elif k == "Bone King":
+                for i in range(-3, 4):
+                    fire(a + i * .18, 2.7, 11)
+                if len(self.foes) < 14:
+                    self.spawn("Skull", f["x"] + 30, f["y"])
+
+    def clear(self):
+        self.state = "clear"
+        fl = self.floor
+        first = fl > S["tower_best"]
+        k = 1 if first else .25
+        self.reward = dict(coins=int((60 + fl * 14) * k), astral=int((10 + fl * 2) * k), cores=1 if first and fl % 3 == 0 else 0, seals=1 if first and fl % 10 == 0 else 0)
+        give(self.reward)
+        S["tower_best"] = max(S["tower_best"], fl)
+        save()
+
+
+def draw_foe(app, w, f, t):
+    sc, k = app.screen, f["k"]
+    _, _, _, col, size = SLIMES[k]
+    x, y, hop = f["x"], f["y"], f["hop"]
+    D.ellipse(sc, (26, 14, 40), (x - size, y - 3, size * 2, 7))
+    if f["born"] > 0:  # دروازه‌ی ظاهر شدن
+        r = (24 - f["born"]) / 24
+        D.ellipse(sc, col, (x - size * 1.6 * r, y - 5 * r, size * 3.2 * r, 10 * r), 1.5)
+        for i in range(5):
+            D.line(sc, col, (x - size + i * size / 2, y), (x - size + i * size / 2, y - 24 * r), 1)
+        return
+    c = (255, 255, 255) if f["flash"] > 0 else col
+    dark = shade(c, .6)
+    face = 1 if w.x >= x else -1
+    jump = abs(math.sin(hop))
+
+    def eyes(ex, ey, r=2.2, iris=(30, 20, 40)):
+        for dx in (-size * .32, size * .32):
+            D.circle(sc, (255, 255, 255), (ex + dx, ey), r), D.circle(sc, iris, (ex + dx + face * r * .35, ey), r * .6)
+    if k in ("Green", "Blue", "Red", "Purple", "Gold", "King"):
+        sx, sy = size * (1.18 - jump * .22), size * (.8 + jump * .4)
+        by = y - sy * 2 - jump * 7
+        D.ellipse(sc, dark, (x - sx - 1, by - 1, sx * 2 + 2, sy * 2 + 2)), D.ellipse(sc, c, (x - sx, by, sx * 2, sy * 2))
+        D.ellipse(sc, shade(c, 1.35), (x - sx * .65, by + sy * .25, sx * .55, sy * .5)), D.circle(sc, (255, 255, 255), (x - sx * .45, by + sy * .45), sx * .12)
+        D.ellipse(sc, dark, (x - sx * .7, by + sy * 1.55, sx * 1.4, sy * .35))
+        eyes(x, by + sy * .95, size * .22)
+        D.arc(sc, (30, 20, 40), (x - size * .25, by + sy, size * .5, size * .4), math.pi, math.tau, 1.2)
+        if k == "Purple":
+            D.line(sc, dark, (x, by), (x + face * 4, by - 8), 1.5), D.circle(sc, (255, 130, 255), (x + face * 4, by - 9), 2.5)
+        if k == "Red":
+            for s_ in (-1, 1):
+                D.polygon(sc, dark, [(x + s_ * sx * .4, by + 3), (x + s_ * sx * .75, by - 7), (x + s_ * sx * .85, by + 6)])
+        if k in ("King", "Gold"):
+            D.polygon(sc, GOLD, [(x - 9, by + 3), (x - 10, by - 9), (x - 4, by - 3), (x, by - 12), (x + 4, by - 3), (x + 10, by - 9), (x + 9, by + 3)])
+    elif k == "Bat":
+        fy, flap = y - 22 + math.sin(hop) * 4, math.sin(t / 3 + hop) * 8
+        for s_ in (-1, 1):
+            D.polygon(sc, dark, [(x, fy), (x + s_ * 18, fy - 6 - flap), (x + s_ * 14, fy + 3 - flap * .3), (x + s_ * 9, fy + 2), (x + s_ * 5, fy + 6)])
+            D.polygon(sc, c, [(x + s_ * 2, fy - 6), (x + s_ * 7, fy - 14), (x + s_ * 7, fy - 3)])
+        D.circle(sc, c, (x, fy), 7), eyes(x, fy - 1, 2, (220, 30, 50))
+    elif k in ("Skull", "Bone King"):
+        big = size / 10
+        fy = y - 16 * big + math.sin(hop) * 2
+        D.rect(sc, dark, (x - 6 * big, fy + 5 * big, 12 * big, 9 * big), radius=2)
+        for i in range(3):
+            D.line(sc, c, (x - 7 * big, fy + (7 + i * 3) * big), (x + 7 * big, fy + (7 + i * 3) * big), 1.4)
+        D.circle(sc, c, (x, fy - 3 * big), 10 * big), D.rect(sc, c, (x - 5 * big, fy + 2 * big, 10 * big, 7 * big), radius=2)
+        for s_ in (-1, 1):
+            D.circle(sc, (40, 24, 40), (x + s_ * 4 * big, fy - 3 * big), 3 * big), D.circle(sc, (255, 70, 60), (x + s_ * 4 * big + face, fy - 3 * big), 1.2 * big)
+        if k == "Bone King":
+            D.polygon(sc, GOLD, [(x - 14, fy - 24), (x - 15, fy - 38), (x - 6, fy - 30), (x, fy - 42), (x + 6, fy - 30), (x + 15, fy - 38), (x + 14, fy - 24)])
+    elif k == "Ghost":
+        faded = math.sin(hop * .4) < -.3
+        fy = y - 24 + math.sin(hop * .7) * 4
+        body = shade(c, .55) if faded else c
+        pts = [(x - 11, fy), (x - 11, fy + 14)] + [(x - 11 + i * 3.7, fy + 14 + math.sin(t / 5 + i * 1.8) * 4 + (i % 2) * 4) for i in range(1, 6)] + [(x + 11, fy + 14), (x + 11, fy)]
+        D.polygon(sc, body, pts, 1 if faded else 0), D.ellipse(sc, body, (x - 11, fy - 11, 22, 22), 1 if faded else 0)
+        for s_ in (-1, 1):
+            D.ellipse(sc, (30, 30, 70), (x + s_ * 4 - 2 + face, fy - 3, 4, 7))
+        D.ellipse(sc, (30, 30, 70), (x - 2 + face, fy + 6, 5, 4))
+    elif k in ("Golem", "Golem Lord"):
+        big = size / 15
+        bob = abs(math.sin(hop * .6)) * 3 * big
+        for s_ in (-1, 1):
+            D.rect(sc, dark, (x + s_ * 8 * big - 5 * big, y - 10 * big, 10 * big, 10 * big), radius=2)
+            D.rect(sc, c, (x + s_ * 17 * big - 5 * big, y - 30 * big + bob * s_, 10 * big, 20 * big), radius=4)
+        D.rect(sc, c, (x - 13 * big, y - 34 * big - bob, 26 * big, 26 * big), radius=5)
+        D.rect(sc, shade(c, 1.2), (x - 9 * big, y - 31 * big - bob, 10 * big, 7 * big), radius=2)
+        D.rect(sc, dark, (x - 8 * big, y - 44 * big - bob, 16 * big, 12 * big), radius=3)
+        D.rect(sc, (255, 190, 60), (x - 5 * big + face * 2, y - 40 * big - bob, 10 * big, 3 * big))
+        D.lines(sc, (255, 150, 60), False, [(x - 6 * big, y - 24 * big), (x + 2 * big, y - 18 * big), (x - 2 * big, y - 11 * big)], 1.5)
+    elif k == "Shroom":
+        by = y - 12 - jump * 3
+        D.rect(sc, (240, 226, 200), (x - 6, by, 12, 13), radius=4), D.ellipse(sc, c, (x - 14, by - 13, 28, 18))
+        for dx, dy, r in ((-7, -7, 3), (3, -9, 2.5), (8, -4, 2)):
+            D.circle(sc, (255, 240, 240), (x + dx, by + dy), r)
+        eyes(x, by + 6, 1.8)
+    elif k == "Spider":
+        by = y - 9
+        for i in range(4):
+            for s_ in (-1, 1):
+                lift = math.sin(t / 3 + i * 1.6 + s_) * 2
+                D.lines(sc, dark, False, [(x + s_ * 3, by), (x + s_ * (10 + i * 2), by - 7 + i * 3 - lift), (x + s_ * (13 + i * 2), y - 1 - lift)], 1.4)
+        D.ellipse(sc, c, (x - 9, by - 9, 18, 15)), D.circle(sc, dark, (x + face * 7, by), 5)
+        for dx in (-2, 2):
+            D.circle(sc, (255, 60, 80), (x + face * 8 + dx, by - 1), 1.4)
+        D.polygon(sc, (255, 80, 110), [(x - 2, by - 6), (x + 2, by - 6), (x, by - 2)])
+    else:  # Wisp
+        fy = y - 20 + math.sin(hop) * 5
+        glow(sc, col, x, fy, 18, 140)
+        for i in range(4):
+            a = t / 8 + i * 1.57
+            D.circle(sc, c, (x + math.cos(a) * 11, fy + math.sin(a) * 5), 2)
+        D.polygon(sc, c, [(x - 6, fy), (x, fy - 12 - math.sin(t / 3) * 2), (x + 6, fy)]), D.circle(sc, c, (x, fy + 1), 6), eyes(x, fy + 1, 1.5)
+    if f["hp"] < f["max"]:
+        wd = size * 2.2
+        D.rect(sc, (60, 0, 0), (x - wd / 2, y + 4, wd, 3)), D.rect(sc, (255, 80, 80), (x - wd / 2, y + 4, wd * max(0, f["hp"]) / f["max"], 3))
+
+
+def tower_arena(app, w, t):
+    sc = app.screen
+    top, mid, accent = TOWER_PAL[(w.floor - 1) // 5 % len(TOWER_PAL)]
+    sc.blit(sky(top, mid), (0, 0))
+    for i in range(40):
+        D.circle(sc, (255, 255, 255), (i * 97 % W, i * 37 % 100), .5 + (math.sin(t / 20 + i) > .6))
+    for i, x in enumerate(range(38, int(W), 96)):  # پنجره و ستون
+        D.ellipse(sc, shade(mid, 1.3), (x - 19, 34, 38, 34)), D.rect(sc, shade(mid, 1.3), (x - 19, 50, 38, 62))
+        D.ellipse(sc, shade(top, .9), (x - 14, 39, 28, 26)), D.rect(sc, shade(top, .9), (x - 14, 52, 28, 56))
+        D.circle(sc, (240, 236, 255), (x + 3, 54), 6 if i % 3 == 0 else 1.5)
+        px = x + 48
+        D.rect(sc, shade(mid, .75), (px - 10, 30, 20, 92)), D.rect(sc, shade(mid, 1.05), (px - 7, 30, 4, 92))
+        for y in (28, 114):
+            D.rect(sc, shade(mid, 1.45), (px - 14, y, 28, 8), radius=2)
+        glow(sc, accent, px, 66, 24, 100)
+        for j, c in enumerate((accent, shade(accent, 1.4), (255, 255, 255))):
+            D.ellipse(sc, c, (px - 5 + j * 1.5 + math.sin(t / 5 + j + i), 58 + j * 3, 10 - j * 3, 16 - j * 4))
+    D.rect(sc, shade(mid, .5), (0, 120, W, 10))
+    rows = 11
+    for row in range(rows):  # کف با عمق
+        y0, y1 = 128 + (H - 128) * (row / rows) ** 1.2, 128 + (H - 128) * ((row + 1) / rows) ** 1.2
+        tile = 30 + row * 3
+        for col in range(-1, int(W / tile) + 2):
+            D.rect(sc, shade(mid, .62 + ((row + col) % 2) * .1 + row * .02), (col * tile + (W / 2) % tile + row % 2 * tile / 2, y0, tile - 1, y1 - y0 - .7))
+    cx = W / 2
+    for r, wd in ((100, 1.5), (82, .8)):
+        D.ellipse(sc, accent, (cx - r, 188 - r * .4, r * 2, r * .8), wd)
+    for i in range(10):
+        a = math.cos(t / 90 + i * .628), math.sin(t / 90 + i * .628)
+        D.circle(sc, shade(accent, 1.3), (cx + a[0] * 91, 188 + a[1] * 36.5), 2)
+
+
+def tower_frame(app):
+    w, sc, t = app.tower, app.screen, app.t
+    if w.state == "play" and not app.paused:
+        for _ in range(getattr(app, "steps", 1)):
+            w.update(Keys(), aim_point(app), "fire" in PAD["held"])
+    tower_arena(app, w, t)
+    for f in w.fx:
+        if f[0] == "ghost":
+            D.ellipse(sc, (140, 220, 255), (f[1] - 7, f[2] - 30, 14, 28), 1)
+    items = [(f["y"], 0, f) for f in w.foes] + [(w.y, 1, None)]
+    for _, kind, f in sorted(items, key=lambda i: i[0]):
+        if not kind:
+            draw_foe(app, w, f, t)
+        elif w.inv % 8 < 5:
+            D.ellipse(sc, (26, 14, 40), (w.x - 12, w.y - 3, 24, 7))
+            moving = PAD["joy"] != (0.0, 0.0)
+            frame = 14 if w.z else (w.t // 3) % 12 if moving else 12
+            name = S["skin"]
+            if name in ART and _art_ready:
+                gun, slim = S["gun"], is_slim(name)
+                height = 84 if name in ANIMS else 74
+                firing = "fire" in PAD["held"]
+                body, hand, lowered = hero_parts(name, height, frame, firing, gun, 10 if firing and w.cd > 0 else 0)
+                if w.face < 0:
+                    body, hand = pygame.transform.flip(body, True, False), (body.get_width() - hand[0], hand[1])
+                left, top = w.x * SS - body.get_width() / 2, (w.y - w.z) * SS - body.get_height() + 2
+                sc.blit(body, (round(left), round(top)))
+                ang = math.atan2(w.aim[1], w.aim[0])
+                if lowered is not None and not firing:
+                    ang = lowered if w.face > 0 else math.pi - lowered
+                swing = max(0, w.cd - GUNS[gun][2] / 2) * .12 if GUNS[gun][7] == "melee" else 0
+                draw_held(sc, gun, (left + hand[0], top + hand[1]), ang - swing * w.face, height, slim)
+                draw_fist(sc, body, round(left), round(top), hand, height, slim)
+            else:
+                app.hero(w.x, w.y - w.z, name, 1.1, w.t / 4 if moving else None, w.face)
+    for b in w.shots:
+        if b["foe"]:
+            glow(sc, b["c"], b["x"], b["y"], 8, 140), D.circle(sc, b["c"], (b["x"], b["y"]), 3.5), D.circle(sc, (255, 255, 255), (b["x"], b["y"]), 1.5)
+        else:
+            D.line(sc, shade(b["c"], .8), (b["x"] - b["vx"] * 2.4, b["y"] - b["vy"] * 2.4), (b["x"], b["y"]), 2.6)
+            glow(sc, b["c"], b["x"], b["y"], 7, 120), D.circle(sc, (255, 255, 255), (b["x"], b["y"]), 1.6)
+    for f in w.fx[:]:
+        kind = f[0]
+        if kind == "p":
+            f[1] += f[3]
+            f[2] += f[4]
+            f[4] += .2
+            f[5] -= 1
+            D.circle(sc, f[6], (f[1], f[2]), max(.6, f[5] / 9))
+            if f[5] <= 0:
+                w.fx.remove(f)
+        elif kind == "sig":
+            f[4] += 1
+            draw_signature(sc, f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8])
+            if f[4] >= f[5]:
+                w.fx.remove(f)
+        else:
+            idx = {"ghost": 3, "slash": 4, "muzzle": 3, "boom": 3}[kind]
+            f[idx] -= 1
+            if kind == "slash":
+                _, x, y, a, life, reach, col = f
+                for j, (c, r) in enumerate(((col, 1.0), ((255, 255, 255), .8))):
+                    D.lines(sc, c, False, [(x + math.cos(a + (life / 12 - .5) * 2.6 - i * .13) * reach * r, y + math.sin(a + (life / 12 - .5) * 2.6 - i * .13) * reach * r * .8) for i in range(11)], 4 - j * 2)
+            elif kind == "muzzle":
+                glow(sc, f[4], f[1], f[2], 14, 180), D.circle(sc, (255, 250, 210), (f[1], f[2]), f[3])
+            elif kind == "boom":
+                k = f[3] / 16
+                glow(sc, (255, 140, 50), f[1], f[2], 45 * (1 - k) + 8, 170), D.circle(sc, (255, 230, 150), (f[1], f[2]), 40 * (1 - k), 2)
+            if f[idx] <= 0:
+                w.fx.remove(f)
+    for n in w.nums[:]:
+        n[1] -= .6
+        n[3] -= 1
+        app.text(n[2], n[0], n[1], 22 if n[4] else 16, (255, 220, 90) if n[4] else (255, 255, 255), True)
+        if n[3] <= 0:
+            w.nums.remove(n)
+    D.rect(sc, (30, 10, 20), (6, 6, 134, 11), radius=5), D.rect(sc, (235, 70, 90), (8, 8, 130 * max(0, w.hp) / w.maxhp, 7), radius=3)
+    app.text(f"FLOOR {w.floor}", W // 2, 12, 22, (255, 220, 120), True)
+    app.text(f"Enemies {len(w.foes) + len(w.queue)}   Flasks {S['potions']}   Combo {w.combo}", W // 2, 28, 16, (255, 255, 255), True)
+    if w.state == "play":
+        if app.button("Pause", W - 32, 13, 48, h=18):
+            app.paused = not app.paused
+    if app.paused or w.state != "play":
+        with centered(app):
+            app.panel(100, 60, 280, 150, alpha=242)
+            title = "PAUSED" if app.paused else "FLOOR CLEARED" if w.state == "clear" else "YOU FELL"
+            app.text(title, 240, 84, 40, GOLD if w.state == "clear" else (255, 255, 255))
+            if w.state == "clear":
+                app.text(reward_text(w.reward), 240, 112, 16)
+            if app.paused:
+                if app.button("Resume", 240, 138, 120, h=22):
+                    app.paused = False
+            elif w.state == "clear":
+                if app.button(f"Floor {w.floor + 1}", 240, 142, 120, color=GOLD, h=24):
+                    app.tower = Tower(w.floor + 1)
+            elif app.button("Try again", 240, 142, 120, h=24):
+                app.tower = Tower(w.floor)
+            if app.button("Choose floor", 180, 180, 104, h=22):
+                app.go("tower")
+            if app.button("Exit", 304, 180, 90, h=22):
+                app.paused = False
+                app.go(app.back_to())
+    app.click = False
+
+
+FLOOR_H = 40
+
+
+def tower_menu(app):
+    """برجی که تا آسمان می‌رود؛ با کشیدن انگشت بالا و پایین کنید"""
+    sc, t = app.screen, app.t
+    best = S["tower_best"]
+    app.tm_scroll = max(0, min(app.tm_scroll, (best + 3) * FLOOR_H - 120))
+    scroll = app.tm_scroll
+    height = min(1, scroll / 1600)  # هرچه بالاتر، آسمان تیره‌تر
+    for i in range(15):
+        k = i / 14
+        D.rect(sc, mix(mix((110, 180, 250), (8, 6, 30), height), mix((255, 214, 180), (60, 40, 110), height), k), (0, i * H / 15, W, H / 15 + 1))
+    for i in range(46):
+        if height > .15:
+            D.circle(sc, (255, 255, 255), (i * 113 % W, (i * 71 + scroll * .15) % H), .5 + (math.sin(t / 18 + i) > .7))
+    for i in range(7):  # ابرها
+        x = (i * 167 + t * (.15 + i % 3 * .08)) % (W + 120) - 60
+        y = (i * 89 + scroll * (.35 + i % 3 * .12)) % (H + 80) - 40
+        for dx, dy, r in ((0, 0, 17), (18, -7, 20), (38, 1, 15), (19, 7, 21)):
+            D.circle(sc, mix((255, 255, 255), (120, 110, 170), height), (x + dx, y + dy), r)
+    cx = W / 2
+    ground = H - 24 + scroll
+    if ground < H + 40:
+        D.rect(sc, (70, 130, 80), (0, ground, W, H)), D.ellipse(sc, (90, 156, 96), (cx - 200, ground - 16, 400, 40))
+    tapped = None
+    mx, my = mouse_pos()
+    for n in range(1, best + 8):
+        y = ground - n * FLOOR_H
+        if not -FLOOR_H < y < H:
+            continue
+        half = max(52, 104 - n * .9) + (3 if n % 5 == 0 else 0)
+        open_ = n <= best + 1
+        pal = TOWER_PAL[(n - 1) // 5 % len(TOWER_PAL)]
+        stone = mix(pal[1], (200, 190, 210), .35) if open_ else (84, 80, 100)
+        D.rect(sc, shade(stone, .55), (cx - half, y, half * 2, FLOOR_H))
+        D.rect(sc, stone, (cx - half + 3, y + 3, half * 2 - 6, FLOOR_H - 5))
+        D.rect(sc, shade(stone, .8), (cx + half * .5, y + 3, half * .5 - 3, FLOOR_H - 5))
+        D.rect(sc, shade(stone, 1.25), (cx - half - 6, y + FLOOR_H - 4, half * 2 + 12, 5), radius=2)
+        for row in range(3):
+            for bx in range(int(cx - half + 4 + row % 2 * 9), int(cx + half - 14), 19):
+                D.line(sc, shade(stone, .85), (bx, y + 6 + row * 11), (bx, y + 13 + row * 11), .8)
+        for dx in (-half + 18, half - 30):
+            lit = open_ and n <= best
+            D.ellipse(sc, shade(stone, .5), (cx + dx, y + 8, 12, 12)), D.rect(sc, shade(stone, .5), (cx + dx, y + 14, 12, 17))
+            D.ellipse(sc, (255, 214, 110) if lit else pal[2] if open_ else (40, 36, 56), (cx + dx + 2, y + 10, 8, 8))
+            D.rect(sc, (255, 214, 110) if lit else pal[2] if open_ else (40, 36, 56), (cx + dx + 2, y + 14, 8, 15))
+        boss = n % 5 == 0
+        lbl = f"FLOOR {n}" + ("  BOSS" if boss else "")
+        col = GOLD if n == best + 1 else (140, 240, 150) if n <= best else (130, 130, 150)
+        D.rect(sc, (24, 16, 40), (cx - 46, y + 10, 92, 21), radius=8), D.rect(sc, col, (cx - 46, y + 10, 92, 21), 1.5 if n == best + 1 else .8, radius=8)
+        app.text(lbl if open_ else f"LOCKED {n}", cx, y + 20.5, 16, col if not open_ else (255, 255, 255))
+        if n == best + 1:
+            glow(sc, GOLD, cx - 58, y + 20, 10, 150)
+            D.polygon(sc, GOLD, [(cx - 64 + math.sin(t / 8) * 3, y + 14), (cx - 52 + math.sin(t / 8) * 3, y + 20.5), (cx - 64 + math.sin(t / 8) * 3, y + 27)])
+        if app.click and abs(mx - cx) < half and y < my < y + FLOOR_H and 30 < my < H - 30 and open_:
+            tapped = n
+    D.rect(sc, (20, 14, 40), (W / 2 - 100, 4, 200, 24), radius=10)
+    app.text(f"ENDLESS TOWER   Best: {best}", W / 2, 16, 16, (255, 226, 140))
+    if app.button("Back", 40, H - 16, 64, h=22):
+        app.go(app.back_to())
+        return
+    if app.button("Top", W - 40, H - 46, 64, h=22):
+        app.tm_scroll = best * FLOOR_H - 60
+    if app.button("Bottom", W - 40, H - 16, 64, h=22):
+        app.tm_scroll = 0
+    if app.button(f"Climb floor {best + 1}", W - 70, 60, 120, color=GOLD, h=24):
+        tapped = best + 1
+    if tapped:
+        app.tower = Tower(tapped)
+        app.scene, app.paused, app.trans = "tower", False, 14
+        release_all()
+    app.click = False
+
+
+_go9, _frame9 = App.go, App.frame
+
+
+def _go_tower(self, scene):
+    if scene == "tower":
+        self.scene, self.paused, self.trans = "tower_menu", False, 14
+        self.tm_scroll = max(0, S["tower_best"] * FLOOR_H - 60)
+        return
+    _go9(self, scene)
+
+
+def _frame_tower(self):
+    if self.scene not in ("tower", "tower_menu") or self.anim:
+        return _frame9(self)
+    self.t += 1
+    (tower_frame if self.scene == "tower" else tower_menu)(self)
+    if self.trans > 0:
+        self.trans -= 1
+        for i in range(6):
+            D.rect(self.screen, (10, 6, 20), (0, i * H / 6, W * self.trans / 14, H / 6 + 1))
+
+
+App.go, App.frame = _go_tower, _frame_tower
+
+
+# ───────────── اسکیل و اولتیمیت: هر کدام شکل و حرکت خودش ─────────────
+def shape_draw(sc, kind, x, y, r, col, a):
+    """۲۴ شکل متفاوت"""
+    light, dark = shade(col, 1.5), shade(col, .55)
+
+    def P(c, *pts):
+        ca, sa = math.cos(a), math.sin(a)
+        D.polygon(sc, c, [(x + (px * ca - py * sa) * r, y + (px * sa + py * ca) * r) for px, py in pts])
+
+    def C(c, px, py, rr, w=0):
+        ca, sa = math.cos(a), math.sin(a)
+        D.circle(sc, c, (x + (px * ca - py * sa) * r, y + (px * sa + py * ca) * r), rr * r, w)
+    if kind == 0:  # تیغه
+        P(col, (1.6, 0), (.2, -.35), (-1, 0), (.2, .35)), P(light, (1.6, 0), (.2, -.12), (-.6, 0))
+        P(dark, (-1, -.6), (-.75, -.6), (-.75, .6), (-1, .6))
+    elif kind == 1:  # گوی حلقه‌دار
+        C(col, 0, 0, .8), C(light, -.25, -.25, .3), C(light, 0, 0, 1.25, .8)
+    elif kind == 2:  # پر
+        P(col, (1.4, 0), (.3, -.5), (-.8, -.35), (-1.4, 0), (-.8, .2), (.3, .35)), P(light, (1.4, 0), (-1.4, -.05), (-1.4, .05))
+    elif kind == 3:  # بلور
+        P(dark, (0, -1.4), (.7, 0), (0, 1.4), (-.7, 0)), P(col, (0, -1.4), (.15, 0), (0, 1.4), (-.7, 0)), P(light, (0, -1.4), (0, 0), (-.35, -.2))
+    elif kind == 4:  # جمجمه
+        C(col, 0, -.2, .9), P(col, (-.5, .3), (.5, .3), (.4, 1), (-.4, 1)), C(dark, -.35, -.15, .27), C(dark, .35, -.15, .27), P(dark, (0, .2), (-.12, .45), (.12, .45))
+    elif kind == 5:  # برگ
+        P(col, (1.3, 0), (.4, -.7), (-.7, -.45), (-1.3, 0), (-.7, .45), (.4, .7)), P(dark, (1.3, 0), (-1.5, -.07), (-1.5, .07))
+    elif kind == 6:  # دانه‌ی برف
+        for i in range(3):
+            an = i * 1.047
+            P(light, *[(math.cos(an + d) * m, math.sin(an + d) * m) for d, m in ((0, 1.3), (1.571, .14), (3.142, 1.3), (4.712, .14))])
+        C(col, 0, 0, .35)
+    elif kind == 7:  # شعله
+        P(col, (0, -1.6), (.45, -.55), (.9, .1), (.6, .85), (0, 1.1), (-.6, .85), (-.9, .1), (-.35, -.4)), P((255, 236, 170), (0, -.4), (.4, .4), (0, .85), (-.4, .4))
+    elif kind == 8:  # صاعقه
+        P(col, (.25, -1.6), (-.75, .25), (-.05, .2), (-.35, 1.6), (.75, -.3), (.05, -.25)), P(light, (.25, -1.6), (-.3, -.1), (.05, -.25))
+    elif kind == 9:  # ستاره
+        P(col, *[(math.cos(i * .628 - 1.571) * (1.4 if i % 2 == 0 else .55), math.sin(i * .628 - 1.571) * (1.4 if i % 2 == 0 else .55)) for i in range(10)]), C(light, 0, 0, .3)
+    elif kind == 10:  # چرخ‌دنده
+        for i in range(8):
+            an = i * .785
+            P(col, (math.cos(an - .22) * .8, math.sin(an - .22) * .8), (math.cos(an - .13) * 1.3, math.sin(an - .13) * 1.3), (math.cos(an + .13) * 1.3, math.sin(an + .13) * 1.3), (math.cos(an + .22) * .8, math.sin(an + .22) * .8))
+        C(col, 0, 0, .9), C(dark, 0, 0, .38)
+    elif kind == 11:  # نُت
+        C(col, -.35, .75, .5), P(col, (.02, .7), (.02, -1.3), (.22, -1.3), (.22, .7)), P(col, (.2, -1.3), (1.1, -.6), (.95, -.3), (.2, -.8))
+    elif kind == 12:  # قلب
+        C(col, -.45, -.3, .6), C(col, .45, -.3, .6), P(col, (-1.02, -.1), (1.02, -.1), (0, 1.15)), C(light, -.55, -.45, .2)
+    elif kind == 13:  # گلبرگ پنج‌پر
+        for i in range(5):
+            C(col, math.cos(i * 1.256) * .75, math.sin(i * 1.256) * .75, .5)
+        C((255, 236, 150), 0, 0, .42)
+    elif kind == 14:  # پیکان
+        P(col, (1.5, 0), (.4, -.65), (.55, -.15), (-1.1, -.15), (-1.5, -.55), (-1.3, 0), (-1.5, .55), (-1.1, .15), (.55, .15), (.4, .65))
+    elif kind == 15:  # پتک
+        P((140, 104, 74), (-1.4, -.12), (.4, -.12), (.4, .12), (-1.4, .12)), P(col, (.3, -.75), (1.2, -.75), (1.2, .75), (.3, .75)), P(light, (.45, -.6), (.65, -.6), (.65, .6), (.45, .6))
+    elif kind == 16:  # سکه
+        C(col, 0, 0, 1), C(dark, 0, 0, .72, .9), P(light, (-.14, -.5), (.14, -.5), (.14, .5), (-.14, .5))
+    elif kind == 17:  # چشم
+        P(light, (-1.4, 0), (-.5, -.7), (.5, -.7), (1.4, 0), (.5, .7), (-.5, .7)), C(col, 0, 0, .58), C((20, 10, 30), 0, 0, .26)
+    elif kind == 18:  # هلال
+        P(col, *([(math.cos(i / 8 * 3.8 - 1.9), math.sin(i / 8 * 3.8 - 1.9) * 1.25) for i in range(9)] + [(math.cos(1.9 - i / 8 * 3.8) * .35 + .1, math.sin(1.9 - i / 8 * 3.8) * .9) for i in range(9)]))
+    elif kind == 19:  # دو دندان
+        for s_ in (-1, 1):
+            P(light, (s_ * .15, -1), (s_ * .95, -1), (s_ * .5, 1.3))
+        P(col, (-1, -1.25), (1, -1.25), (1, -.85), (-1, -.85))
+    elif kind == 20:  # مکعب
+        P(light, (0, -1.1), (1, -.55), (0, 0), (-1, -.55)), P(col, (-1, -.55), (0, 0), (0, 1.15), (-1, .6)), P(dark, (1, -.55), (0, 0), (0, 1.15), (1, .6))
+    elif kind == 21:  # حلقه‌ی دوتایی
+        C(col, -.4, 0, .85, 1.2), C(light, .4, 0, .85, 1.2)
+    elif kind == 22:  # قطره
+        C(col, 0, .35, .78), P(col, (-.72, .1), (0, -1.45), (.72, .1)), C(light, -.28, .25, .22)
+    else:  # پرنده
+        flap = math.sin(x / 9) * .5
+        P(col, (.9, 0), (0, -.25), (-.5, -1.2 - flap), (-.55, -.15), (-1.3, -.3), (-1.0, .1), (-1.3, .4), (-.5, .2), (-.5, 1.2 + flap), (0, .25))
+
+
+def draw_signature(sc, sig, cx, cy, t, life, col, d, size=1.0):
+    """۱۸ نوع حرکت؛ ترکیب حرکت و شکل برای هر اسکیل یکتاست"""
+    motion, shape = sig
+    k = min(1, t / max(1, life))
+    fade = min(1, t / 7, max(0, life - t) / 9)
+    if fade <= 0:
+        return
+    R, r = 48 * size, 8.8 * size * fade
+    light = shade(col, 1.45)
+    S_ = lambda x, y, m=1.0, a=0.0: shape_draw(sc, shape, x, y, r * m, col, a)
+    if motion == 0:  # حلقه‌ی مداری
+        D.ellipse(sc, light, (cx - R, cy - R * .45, R * 2, R * .9), .8)
+        for i in range(8):
+            a = t / 9 + i * .785
+            S_(cx + math.cos(a) * R, cy + math.sin(a) * R * .45, 1 + .25 * math.sin(a), a + 1.57)
+    elif motion == 1:  # ستون دومارپیچ
+        for i in range(9):
+            y = cy + 18 - i * 11 * size
+            a = t / 6 + i * .75
+            for s_ in (-1, 1):
+                S_(cx + math.cos(a) * 24 * size * s_, y, .7 + .3 * math.sin(a) * s_, a)
+    elif motion == 2:  # باران مورب
+        for i in range(14):
+            p = (t * 5 + i * 41) % 150
+            S_(cx - R * 1.3 + (i * 37) % int(R * 2.6) + p * .35 * d, cy - 110 + p, 1, 1.2 if d > 0 else 1.9)
+    elif motion == 3:  # فواره
+        for i in range(16):
+            p = ((t + i * 5) % 40) / 40
+            vx = ((i % 8) - 3.5) * 15 * size
+            S_(cx + vx * p, cy + 14 - 90 * size * p + 100 * size * p * p, .9, p * 6 * (1 if i % 2 else -1))
+    elif motion == 4:  # کهکشان
+        for i in range(21):
+            a = i % 3 * 2.094 + (i // 3) * .55 + t / 14
+            rr = (8 + (i // 3) * 11 * size) * min(1, t / 14)
+            S_(cx + math.cos(a) * rr, cy + math.sin(a) * rr * .6, .5 + (i // 3) * .11, a)
+    elif motion == 5:  # مکش به مرکز
+        for i in range(14):
+            p = 1 - ((t * 2.2 + i * 9) % 50) / 50
+            a = i * .449 + p * 3
+            S_(cx + math.cos(a) * R * 1.5 * p, cy + math.sin(a) * R * .9 * p, .4 + p, a + math.pi)
+        D.circle(sc, (14, 6, 24), (cx, cy), 9 * size * fade), D.circle(sc, light, (cx, cy), 10 * size * fade, 1)
+    elif motion == 6:  # پیشروی موجی رو به جلو
+        for i in range(10):
+            x = cx + d * (i * 21 + 12) * size
+            if i * 21 < t * 9:
+                h = math.sin(t / 4 - i * .7)
+                S_(x, cy + h * 20 * size, 1.1, 0 if d > 0 else math.pi)
+                D.line(sc, light, (x - d * 16 * size, cy + math.sin(t / 4 - (i - 1) * .7) * 20 * size), (x, cy + h * 20 * size), .7)
+    elif motion == 7:  # بادبزن
+        for i in range(9):
+            a = (i - 4) * .2
+            for j in range(3):
+                dist = (t * 4.5 + j * 40) % 130 * size
+                S_(cx + d * math.cos(a) * dist, cy + math.sin(a) * dist, .5 + dist / 150, a if d > 0 else math.pi - a)
+    elif motion == 8:  # مار
+        pts = [(cx + d * ((t * 5 - i * 11) % 220), cy + math.sin((t * 5 - i * 11) / 22) * 30 * size) for i in range(13)]
+        for i, (x, y) in enumerate(pts):
+            if abs(x - cx) > 4:
+                S_(x, y, 1.5 - i * .08, t / 8 + i)
+    elif motion == 9:  # دو برش ضربدری
+        for s_ in (-1, 1):
+            u = min(1, (t - (0 if s_ < 0 else 7)) / 11)
+            if u > 0:
+                x0, y0, x1, y1 = cx - R * s_, cy - R, cx - R * s_ + 2 * R * s_ * u, cy - R + 2 * R * u
+                D.line(sc, light, (x0, y0), (x1, y1), 5 * fade), D.line(sc, (255, 255, 255), (x0, y0), (x1, y1), 1.5)
+                for i in range(5):
+                    S_(x0 + (x1 - x0) * i / 4, y0 + (y1 - y0) * i / 4, 1.2, math.atan2(y1 - y0, x1 - x0))
+    elif motion == 10:  # فوران ردیفی از زمین
+        for i in range(9):
+            x = cx + (i - 4) * 24 * size
+            u = (t - abs(i - 4) * 4) / 16
+            if 0 < u < 1.8:
+                h = math.sin(min(1, u / 1.8) * math.pi) * 52 * size
+                D.line(sc, col, (x, cy + 18), (x, cy + 18 - h), 3 * size)
+                S_(x, cy + 18 - h, 1.3, -1.57)
+    elif motion == 11:  # طلسم چندضلعی
+        n = 5
+        pts = [(cx + math.cos(t / 30 + i * 4 * math.pi / n) * R, cy + math.sin(t / 30 + i * 4 * math.pi / n) * R * .7) for i in range(n)]
+        for i in range(n):
+            u = min(1, max(0, (t - i * 3) / 9))
+            a, b = pts[i], pts[(i + 1) % n]
+            D.line(sc, light, a, (a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u), 1.6)
+            S_(a[0], a[1], 1.25, t / 8 + i)
+        D.ellipse(sc, col, (cx - R, cy - R * .7, R * 2, R * 1.4), 1)
+    elif motion == 12:  # آونگ
+        for i in range(5):
+            a = math.sin(t / 8 - i * .4) * 1.25 + math.pi / 2
+            px, py = cx + (i - 2) * 9, cy - 64 * size
+            x, y = px + math.cos(a) * (50 + i * 9) * size, py + math.sin(a) * (50 + i * 9) * size
+            D.line(sc, light, (px, py), (x, y), .6), S_(x, y, 1.15, a)
+    elif motion == 13:  # جهنده
+        for i in range(7):
+            p = (t * 3 + i * 23) % 160
+            S_(cx + d * p * size, cy + 18 - abs(math.sin(p / 22 + i)) * (52 - p * .22) * size, 1.1, p / 12)
+    elif motion == 14:  # مسیر بی‌نهایت
+        for i in range(16):
+            a = t / 11 - i * .2
+            S_(cx + math.sin(a) * R * 1.5, cy + math.sin(a * 2) * R * .6, 1.5 - i * .07, a * 2)
+    elif motion == 15:  # شبکه‌ی گسترنده
+        sp = (10 + k * 24) * size
+        for i in range(-2, 3):
+            for j in range(-1, 2):
+                S_(cx + i * sp * 1.3, cy + j * sp, .7 + .35 * math.sin(t / 4 + i + j), (i + j) * .5 + t / 16)
+    elif motion == 16:  # عقربه‌های ساعت
+        D.circle(sc, light, (cx, cy), R, .8)
+        for h, (ln, sp) in enumerate(((1.0, 5), (.68, 13), (.4, 29))):
+            a = t / sp - 1.57
+            for j in range(1, 5):
+                S_(cx + math.cos(a) * R * ln * j / 4, cy + math.sin(a) * R * ln * j / 4, .55 + j * .14, a)
+    else:  # هجوم از گوشه‌ها
+        u = min(1, t / (life * .45))
+        for i in range(10):
+            a = i * .628 + .3
+            dist = 150 * (1 - u) ** 2 + 8
+            x, y = cx + math.cos(a) * dist, cy + math.sin(a) * dist * .7
+            D.line(sc, col, (x, y), (x + math.cos(a) * 26 * (1 - u), y + math.sin(a) * 18 * (1 - u)), 2), S_(x, y, 1.2, a + math.pi)
+        if u >= 1:
+            v = (t - life * .45) / (life * .55)
+            D.circle(sc, (255, 255, 255), (cx, cy), R * 1.2 * v, 3 * (1 - v) + .5)
+            for i in range(12):
+                S_(cx + math.cos(i * .524) * R * 1.3 * v, cy + math.sin(i * .524) * R * v, 1 - v * .5, i * .524)
+
+
+SIGNATURE = {}
+_used_sig = set()
+for _i, _gun in enumerate(sorted(WEAPON_SKILLS)):
+    for _k in range(3):
+        _n = _i * 3 + _k
+        _m, _s = _n % 18, (_n * 7 + _n // 18) % 24
+        while (_m, _s) in _used_sig:
+            _s = (_s + 1) % 24
+            if (_m, _s) in _used_sig and all((_m, q) in _used_sig for q in range(24)):
+                _m = (_m + 1) % 18
+        _used_sig.add((_m, _s))
+        SIGNATURE[(_gun, _k)] = (_m, _s)
+
+# فقط یک سلاح صاحب نمای اصلی هر اولتیمیت است (مثلاً پرتو برای پلاسما)
+ULT_OWNER = {}
+for _gun, _trio in WEAPON_SKILLS.items():
+    ULT_OWNER.setdefault(_trio[2][1], _gun)
+for _style, _gun in (("megabeam", "Plasma"), ("bigsword", "Excalibur"), ("barrage", "Rocket")):
+    if _gun in WEAPON_SKILLS:
+        ULT_OWNER[_style] = _gun
+
+_skill10, _cast10, _draw_fx10, _ult10 = Game.skill, Game.cast, Game.draw_effects, Game.draw_ultimate
+
+
+def _skill_sig(self, k, target):
+    self.sig_slot = k
+    _skill10(self, k, target)
+
+
+def _cast_sig(self, kind, elem, power, target):
+    old_fx2 = len(self.fx2)
+    old_fx, old_shots = {id(f) for f in self.effects}, {id(b) for b in self.shots}
+    _cast10(self, kind, elem, power, target)
+    sig = SIGNATURE[(S["gun"], getattr(self, "sig_slot", 0))]
+    del self.fx2[old_fx2:]
+    if not hasattr(self, "sigs"):
+        self.sigs = []
+    new = [f for f in self.effects if id(f) not in old_fx]
+    for f in new:
+        f["sig"] = sig
+    for b in self.shots:
+        if id(b) not in old_shots and not b["foe"]:
+            b["sh"] = sig[1]
+    px, py = self.p.x + 5, self.p.y + 9
+    d = 1 if target[0] >= px else -1
+    main = new[0] if new else None
+    where = None
+    if kind in ("comet", "rain", "field", "cross", "storm"):
+        where = (target[0], min(target[1], GROUND - 28))
+    life = max(46, min(main["life"], 600)) if main else 48
+    self.sigs.append(dict(sig=sig, f=main, at=where, t=0, life=life, col=ELEMENTS[elem], d=d))
+    if kind in ("shield", "rage"):
+        self.sig_hide_shield = True
+
+
+def _effects_sig(self, s, cam):
+    all_fx, sh = self.effects, self.shield
+    self.effects = [f for f in all_fx if not f.get("sig")]
+    if getattr(self, "sig_hide_shield", False):
+        self.shield = 0
+    _draw_fx10(self, s, cam)
+    self.effects, self.shield = all_fx, sh
+    if sh <= 0:
+        self.sig_hide_shield = False
+    px, py = self.p.x + 5, self.p.y + 6
+    for v in getattr(self, "sigs", [])[:]:
+        v["t"] += 1
+        f = v["f"]
+        if v["t"] >= v["life"] or (f is not None and v["t"] > 46 and f not in all_fx):
+            self.sigs.remove(v)
+            continue
+        if v["at"]:
+            x, y = v["at"]
+        elif f is not None and "x" in f:
+            x, y = f["x"], min(f.get("y", GROUND - 26), GROUND - 22)
+        elif f is not None and "b" in f:
+            x, y = (f["a"][0] + f["b"][0]) / 2, (f["a"][1] + f["b"][1]) / 2
+        else:
+            x, y = px, py
+        cycle = v["t"] if v["life"] <= 90 else 12 + v["t"] % 64
+        draw_signature(s, v["sig"], x - cam, y, cycle, v["life"] if v["life"] <= 90 else 96, v["col"], v["d"], .9)
+
+
+def _ult_sig(self, s, cam, f, c, light):
+    style, gun = f["style"], S["gun"]
+    if ULT_OWNER.get(style) == gun:
+        return _ult10(self, s, cam, f, c, light)
+    sig = SIGNATURE[(gun, 2)]
+    t, x, d = f["t"], f["x"] - cam, f.get("d", 1)
+    veil = pygame.Surface(s.get_size(), pygame.SRCALPHA)
+    veil.fill(shade(c, .18) + (110,))
+    s.blit(veil, (0, 0))
+    for i in range(26):
+        D.circle(s, light, ((i * 97 + t * 3) % W, H - (i * 53 + t * (3 + i % 4)) % H), 1.5)
+    draw_signature(s, sig, x, GROUND - 56, t, 118, c, d, 2.1)
+    other = ((sig[0] + 7) % 18, sig[1])
+    for off, delay in ((-150, 24), (150, 44), (0, 66)):
+        if t > delay:
+            draw_signature(s, other, x + off, GROUND - 40, t - delay, 118 - delay, light, d if off >= 0 else -d, 1.1)
+    if t >= 112:
+        u = t - 112
+        glow(s, c, x, GROUND - 56, 60 + u * 9, 150)
+        D.circle(s, (255, 255, 255), (x, GROUND - 56), u * 14 + 6, 3)
+        for i in range(16):
+            a = i * .393
+            shape_draw(s, sig[1], x + math.cos(a) * u * 11, GROUND - 56 + math.sin(a) * u * 8, 11, c, a)
+    if t in (24, 48, 72, 96, 112):
+        self.shake = max(self.shake, 8)
+
+
+Game.skill, Game.cast, Game.draw_effects, Game.draw_ultimate = _skill_sig, _cast_sig, _effects_sig, _ult_sig
+_vfx10 = draw_vfx
+
+
+def draw_vfx(app, g):
+    _vfx10(app, g)
+    for b in g.shots:
+        if b.get("sh") is not None and not b["foe"]:
+            shape_draw(app.screen, b["sh"], b["x"] - g.cam, b["y"], 5.5, b["color"], math.atan2(b["vy"], b["vx"]))
+
+
+# ═════════════════ آپدیت ۱۰: اسکین‌های فریم‌به‌فریم ═════════════════
+# برای هر اسکینی که فریم دارد: یک تصویر anim_*.png و این مشخصات (جای دست، چشم و سر در هر فریم)
+ANIMS = json.loads('{"Tenny":{"file":"anim_tenny.png","cw":300,"ch":272,"h":260,"f":{"1":{"hb":[152.0,10]},"2":{"hb":[153.0,10]},"3":{"m":[167,106],"hb":[152.0,17]},"4":{"m":[175,99],"hb":[152.5,24]},"5":{"m":[129,123],"hb":[153.0,24]},"6":{"m":[171,122],"hb":[152.0,23]},"7":{"m":[172,108],"hb":[152.0,12]},"8":{"m":[217,74],"hb":[152.0,20]},"9":{"m":[131,136],"e":[151,42,163,42],"hb":[152.0,16]},"10":{"m":[130,141],"e":[153,42,166,42],"hb":[153.0,16]},"11":{"m":[127,153],"e":[153,40,167,40],"hb":[153.0,14]},"12":{"m":[121,141],"e":[154,42,165,42],"hb":[153.0,16]},"13":{"hb":[153.0,9]},"14":{"m":[207,106],"hb":[153.0,8]},"15":{"m":[172,106],"hb":[152.0,9]},"16":{"m":[209,79],"hb":[153.0,9]},"17":{"m":[195,139],"hb":[152.0,15]},"18":{"m":[213,133],"hb":[152.0,16]},"19":{"m":[210,114],"hb":[153.0,29]},"20":{"m":[209,136],"hb":[152.0,34]}}}}')
+_HERE = os.path.dirname(os.path.abspath(__file__))
+ANIMS = {n: a for n, a in ANIMS.items() if os.path.exists(os.path.join(_HERE, a["file"]))}
+_anim_sheet, _anim_cache = {}, {}
+RUN_FRAMES, IDLE_FRAMES, SWING_FRAMES = (3, 4, 5, 6, 7), (9, 10, 11, 12), (17, 18, 19, 20)
+
+
+def anim_cell(name, i, height, blink):
+    """فریم i به قدِ height (پیکسل بوم، برای حالت ایستاده)؛ خروجی: تصویر و ضریب مقیاس"""
+    info = ANIMS[name]
+    key = (name, i, height, blink)
+    if key not in _anim_cache:
+        if len(_anim_cache) > 260:
+            _anim_cache.clear()
+        if name not in _anim_sheet:
+            _anim_sheet[name] = pygame.image.load(os.path.join(_HERE, info["file"])).convert_alpha()
+        cw, ch = info["cw"], info["ch"]
+        cell = _anim_sheet[name].subsurface(pygame.Rect((i - 1) % 5 * cw, (i - 1) // 5 * ch, cw, ch))
+        data = info["f"][str(i)]
+        if blink and "e" in data:  # پلک
+            cell = cell.copy()
+            x1, y1, x2, y2 = data["e"]
+            for x, y in ((x1, y1), (x2, y2)):
+                pygame.draw.ellipse(cell, (246, 206, 188), (x - 5, y - 3, 10, 7))
+                pygame.draw.line(cell, (92, 58, 66), (x - 5, y + 1), (x + 4, y + 1), 2)
+        k = height / info["h"]
+        _anim_cache[key] = (pygame.transform.smoothscale(cell, (round(cw * k), round(ch * k))), k)
+    return _anim_cache[key]
+
+
+def anim_index(frame, firing, gun, swing=0):
+    """کدام فریم الان باید دیده شود"""
+    kind = hold_kind(gun)
+    if frame == 14:
+        return 4
+    if frame < 12:
+        return RUN_FRAMES[frame * len(RUN_FRAMES) // 12]
+    if kind == "melee":
+        return SWING_FRAMES[min(3, max(0, (10 - swing) // 3))] if swing > 0 else 17
+    if firing:
+        return {"pistol": 8, "long": 15, "heavy": 16}[kind]
+    return IDLE_FRAMES[pygame.time.get_ticks() // 170 % 4]
+
+
+def anim_pose(name, height, frame, firing, gun, swing=0):
+    """(تصویرِ رو به راست با لباس‌ها، محل دست، زاویه‌ی سلاحِ پایین‌گرفته یا None)
+    پاها در پایین و وسط تصویرند"""
+    i = anim_index(frame, firing, gun, swing)
+    ticks = pygame.time.get_ticks()
+    blink = frame >= 12 and i in IDLE_FRAMES and ticks % 3100 < 140
+    img, k = anim_cell(name, i, height, blink)
+    data = ANIMS[name]["f"][str(i)]
+    hand = data.get("m", data["hb"])
+    hand = (hand[0] * k, hand[1] * k)
+    lowered = (.5 if hold_kind(gun) == "heavy" else 1.1) if i in IDLE_FRAMES and hold_kind(gun) != "melee" else None
+    worn = dict(S["acc"]) if name == S["skin"] else {}
+    if worn:
+        info = ANIMS[name]
+        hx, hy = data["hb"]
+        key = f"{name}@{i}"
+        ART[key] = dict(hb=[hx / info["cw"] * 100, hy / info["ch"] * 100, 50 / info["ch"], (hy + 24) / info["ch"] * 100, (hy + 46) / info["ch"] * 100])
+        px, py = int(height * .3), int(height * .42)
+        c = pygame.Surface((img.get_width() + px * 2, img.get_height() + py), pygame.SRCALPHA)
+        phase = ticks // 130 % 8
+        # هاله و وسیله‌های پشت به اندازه‌ی بدن (نه کل خانه‌ی فریم)
+        bw = round(info["cw"] * k)
+        dress(c, key, worn, px, py, bw, img.get_height(), frame, phase, True)
+        c.blit(img, (px, py))
+        dress(c, key, worn, px, py, bw, img.get_height(), frame, phase, False)
+        img, hand = c, (hand[0] + px, hand[1] + py)
+    return img, hand, lowered
+
+
+_skin_image10, _rig10 = skin_image, rig_in_game
+
+
+def skin_image(name, frame, face=1, scale=1.0):
+    if name not in ANIMS:
+        return _skin_image10(name, frame, face, scale)
+    gun = S["gun"]
+    height = max(8, round(68 * scale))
+    body, hand, lowered = anim_pose(name, height, frame, False, gun)
+    W_ = max(int(height * 1.9), body.get_width())
+    img = pygame.Surface((W_, int(82 * scale) + 2), pygame.SRCALPHA)
+    left, top = (W_ - body.get_width()) // 2, round(76 * scale) - body.get_height()
+    img.blit(body, (left, top))
+    blit_gun(img, gun, (left + hand[0], top + hand[1]), lowered if lowered is not None else _rest_angle(gun), max(.3, height / 150))
+    if face < 0:
+        img = pygame.transform.flip(img, True, False)
+    return img
+
+
+def rig_in_game(app, sc, g, frame, x, y, mouse):
+    name, gun = S["skin"], S["gun"]
+    if name not in ANIMS:
+        return _rig10(app, sc, g, frame, x, y, mouse)
+    face = 1 if mouse[0] >= x + 5 else -1
+    firing = g.flash > 0 or app.buffer > 0 or "fire" in PAD["held"]
+    if not firing and frame >= 12:
+        face = g.face
+    body, hand, lowered = anim_pose(name, 84, frame, firing, gun, g.swing)
+    if face < 0:
+        body, hand = pygame.transform.flip(body, True, False), (body.get_width() - hand[0], hand[1])
+    left, top = (x + 5) * SS - body.get_width() / 2, (y + 18) * SS - body.get_height()
+    sc.blit(body, (round(left), round(top)))
+    angle = None if lowered is None or firing else (lowered if face > 0 else math.pi - lowered)
+    return dict(grip=((left + hand[0]) / SS, (top + hand[1]) / SS), front=lambda: None, angle=angle)
+
+
+# ═════════════════ آپدیت ۱۱: سلاح هم‌اندازه‌ی هر اسکین و نشسته در مشت ═════════════════
+_held_cache = {}
+# بیشترین طول و ارتفاع هر نوع سلاح نسبت به قد کاراکتر
+HOLD_LIMIT = {"pistol": (.27, .20), "long": (.46, .23), "heavy": (.50, .27), "melee": (.52, .34)}
+
+
+def is_slim(name):
+    """اسکین‌های قدبلند (Tenny و Braille) دست کوچک‌تری نسبت به قد دارند"""
+    return name.startswith(("Tenny", "Braille"))
+
+
+def held_art(gun, H, slim):
+    """تصویر سلاح که وسطش دقیقاً جای مشت است؛ خروجی: (تصویر، فاصله‌ی مشت تا نوک لوله)"""
+    key = (gun, H, slim)
+    if key not in _held_cache:
+        if len(_held_cache) > 200:
+            _held_cache.clear()
+        kind = hold_kind(gun)
+        src = gun_image(gun, 2)
+        box = src.get_bounding_rect()
+        gx, gy = (GRIP[0] + 1) * 2, (GRIP[1] + 1) * 2
+        if kind != "melee":  # تفنگ: مشت وسط دسته است، کمی پایین‌تر و عقب‌تر از محور
+            gx, gy = gx - 3, gy + 14
+        max_len, max_high = HOLD_LIMIT[kind]
+        k = min(max_len * H / box.w, max_high * H / box.h, (.0036 if slim else .0046) * H)
+        art = src.subsurface(box)
+        size = (max(1, round(box.w * k)), max(1, round(box.h * k)))
+        art = pygame.transform.smoothscale(art, size)
+        px, py = (gx - box.x) * k, (gy - box.y) * k
+        half_w, half_h = int(max(px, size[0] - px)) + 2, int(max(py, size[1] - py)) + 2
+        canvas = pygame.Surface((half_w * 2, half_h * 2), pygame.SRCALPHA)
+        canvas.blit(art, (round(half_w - px), round(half_h - py)))
+        _held_cache[key] = (canvas, size[0] - px)
+    return _held_cache[key]
+
+
+def draw_held(sc, gun, hand, a, H, slim, alpha=255):
+    art, _ = held_art(gun, H, slim)
+    if math.cos(a) < 0:
+        art = pygame.transform.flip(art, False, True)
+    rot = pygame.transform.rotate(art, -math.degrees(a))
+    if alpha < 255:
+        rot.set_alpha(alpha)
+    sc.blit(rot, rot.get_rect(center=(round(hand[0]), round(hand[1]))))
+
+
+def draw_fist(sc, body, left, top, hand, H, slim):
+    """مشتِ خودِ اسکین دوباره روی دسته کشیده می‌شود تا سلاح «توی دست» دیده شود"""
+    r = max(2, round(H * (.026 if slim else .044)))
+    patch = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+    pygame.draw.circle(patch, (255, 255, 255, 255), (r, r), r)
+    piece = pygame.Surface((r * 2, r * 2), pygame.SRCALPHA)
+    piece.blit(body, (r - round(hand[0]), r - round(hand[1])))
+    piece.blit(patch, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    sc.blit(piece, (round(left + hand[0]) - r, round(top + hand[1]) - r))
+
+
+def hero_parts(name, height, frame, firing, gun, swing=0):
+    """بدنِ رو به راست، محل مشت، زاویه‌ی سلاحِ پایین‌گرفته و قد"""
+    if name in ANIMS:
+        body, hand, lowered = anim_pose(name, height, frame, firing, gun, swing)
+        return body, hand, lowered
+    body, hand = dressed_pose(name, height, frame, False)
+    return body, hand, None
+
+
+def hero_height(name, scale):
+    return max(8, round((68 if name in ANIMS else 63) * scale))
+
+
+_skin_image11 = skin_image
+
+
+def skin_image(name, frame, face=1, scale=1.0):
+    if name not in SKIN_DATA or (name not in ANIMS and (name not in ART or not _art_ready)):
+        return _skin_image11(name, frame, face, scale)
+    gun, ticks = S["gun"], pygame.time.get_ticks()
+    worn = tuple(S["acc"].values()) if name == S["skin"] else ()
+    blink = (ticks + len(name) * 1073) % 3100 < 130
+    key = ("held", name, frame, face, scale, gun, worn, blink, ticks // (170 if name in ANIMS else 130) % 8)
+    img = _art_img.get(key)
+    if img is None:
+        if len(_art_img) > 300:
+            _art_img.clear()
+        height, slim = hero_height(name, scale), is_slim(name)
+        if name in ANIMS:
+            body, hand, lowered = anim_pose(name, height, frame, False, gun)
+        else:
+            body, hand = dressed_pose(name, height, frame, blink)
+            lowered = None
+        W_ = max(int(height * 1.9), body.get_width())
+        img = pygame.Surface((W_, int(82 * scale) + 2), pygame.SRCALPHA)
+        left, top = (W_ - body.get_width()) // 2, round(76 * scale) - body.get_height()
+        img.blit(body, (left, top))
+        angle = lowered if lowered is not None else _rest_angle(gun)
+        draw_held(img, gun, (left + hand[0], top + hand[1]), angle, height, slim)
+        draw_fist(img, body, left, top, hand, height, slim)
+        if face < 0:
+            img = pygame.transform.flip(img, True, False)
+        _art_img[key] = img
+    return img
+
+
+_rig11 = rig_in_game
+
+
+def rig_in_game(app, sc, g, frame, x, y, mouse):
+    name, gun = S["skin"], S["gun"]
+    if name not in ANIMS and (name not in ART or not _art_ready):
+        return _rig11(app, sc, g, frame, x, y, mouse)
+    firing = g.flash > 0 or app.buffer > 0 or "fire" in PAD["held"]
+    face = 1 if mouse[0] >= x + 5 else -1
+    if not firing and frame >= 12:
+        face = g.face
+    height, slim = (84, is_slim(name)) if name in ANIMS else (74, is_slim(name))
+    body, hand, lowered = hero_parts(name, height, frame, firing, gun, g.swing)
+    if face < 0:
+        body, hand = pygame.transform.flip(body, True, False), (body.get_width() - hand[0], hand[1])
+    left, top = (x + 5) * SS - body.get_width() / 2, (y + 18) * SS - body.get_height()
+    sc.blit(body, (round(left), round(top)))
+    grip = (left + hand[0], top + hand[1])
+    angle = None if lowered is None or firing else (lowered if face > 0 else math.pi - lowered)
+
+    def front(angles):
+        for i, ang in enumerate(angles):  # ردّ ضربه‌ی شمشیر کم‌رنگ‌تر است
+            draw_held(sc, gun, grip, ang, height, slim, 255 if i == len(angles) - 1 else 80 + i * 50)
+        draw_fist(sc, body, round(left), round(top), hand, height, slim)
+
+    return dict(grip=(grip[0] / SS, grip[1] / SS), front=front, angle=angle, reach=held_art(gun, height, slim)[1])
 
 
 S = load()
